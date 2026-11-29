@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { stateFile } from '../config.ts';
+import { AGENT_ORDER, stateFile } from '../config.ts';
 import { isValidSessionId } from '../util/sessionid.ts';
 import { consumeIndentedBlock, isYamlBlockIndicator, parseYamlInlineList, parseYamlScalar, renderYamlBlock, toYaml } from '../util/yaml.ts';
 
@@ -172,7 +172,7 @@ export function loadState(repoDir: string): HandoffState | null {
       status: normalizeStatus(top.status),
       // owner is interpolated into the handoff prompt — only known
       // agent keys are trustworthy; anything else (poisoned state) → null.
-      owner: owner && ['agy', 'cursor', 'grok', 'claude'].includes(owner) ? owner : null,
+      owner: owner && (AGENT_ORDER as readonly string[]).includes(owner) ? owner : null,
       branch: orNull(top.branch),
       updated: top.updated ?? new Date().toISOString(),
       modified_files: lists.modified_files,

@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveExecutable, resolveSpawnTarget, claudeSessionFiles, claudeProjectDir, CURSOR_META_SCAN_CAP } from './config.ts';
 import type { AgentConfig } from './config.ts';
+import { repoPathVariants } from './ledger.ts';
 import { isValidSessionId } from './util/sessionid.ts';
 
 export { isValidSessionId };
@@ -238,7 +239,9 @@ export async function lastSessionText(agent: AgentConfig, repoDir: string): Prom
         ignoreSqliteExperimentalWarning();
         const { DatabaseSync } = await import('node:sqlite');
         const db = new DatabaseSync(path.join(os.homedir(), '.grok', 'sessions', 'session_search.sqlite'), { readOnly: true });
-        const row = db.prepare('select content from session_docs where cwd = ? order by updated_at desc limit 1').get(repoDir);
+        const variants = repoPathVariants(repoDir);
+        const placeholders = variants.map(() => '?').join(', ');
+        const row = db.prepare(`select content from session_docs where cwd in (${placeholders}) order by updated_at desc limit 1`).get(...variants);
         db.close();
         return row?.content ? tailStringLines(String(row.content)) : '';
       } catch { return ''; }
@@ -247,6 +250,7 @@ export async function lastSessionText(agent: AgentConfig, repoDir: string): Prom
       const root = path.join(os.homedir(), '.cursor', 'chats');
       try {
         let bestDir: string | null = null; let bestM = 0; let scanned = 0;
+        const variants = repoPathVariants(repoDir);
         // O8 (W3): bounded by the shared CURSOR_META_SCAN_CAP, like the ledger.
         for (const outer of fs.readdirSync(root)) {
           if (scanned >= CURSOR_META_SCAN_CAP) break;
@@ -259,7 +263,7 @@ export async function lastSessionText(agent: AgentConfig, repoDir: string): Prom
             scanned++;
             try {
               const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-              if (meta.cwd !== repoDir || !meta.hasConversation) continue;
+              if (!meta.cwd || !variants.includes(meta.cwd) || !meta.hasConversation) continue;
               const m = meta.updatedAtMs ?? 0;
               if (m > bestM) { bestM = m; bestDir = path.join(od, chat); }
             } catch { /* */ }
@@ -275,7 +279,7 @@ export async function lastSessionText(agent: AgentConfig, repoDir: string): Prom
       try {
         const lastPath = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'cache', 'last_conversations.json');
         const map = JSON.parse(fs.readFileSync(lastPath, 'utf8')) as Record<string, unknown>;
-        const sid = map[repoDir];
+        const sid = repoPathVariants(repoDir).map((k) => map[k]).find((v) => typeof v === 'string');
         if (typeof sid !== 'string' || !isValidSessionId(sid)) return '';
         const metaPath = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'cache', 'conversation_metadata.json');
         const metaRoot = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {

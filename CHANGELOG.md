@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.2 — 2026-11-29
+
+Native Windows + macOS cross-platform parity, dynamic agent allowlist, 3-OS CI matrix, and `ROADMAP.md` (serial role-based multi-CLI orchestration & dual-control workflows).
+
+- **Native Windows hook commands (`src/hooks.ts`):** `kala init` and `kala hooks install` now emit native Windows hook commands for Claude Code (`.claude/settings.local.json`), Cursor (`.cursor/hooks.json`), Antigravity (`.agents/hooks.json`), and Grok (`.grok/hooks/kalaga-checkpoint.json`) without requiring WSL.
+- **Windows & macOS runtime/store hardening (`src/config.ts`, `src/ledger.ts`, `src/launch.ts`):** `resolveSpawnTarget()` unwraps `.js`/`.mjs`/`.cjs` targets on Windows; `repoPathVariants()` and `sameRepoPath()` reconcile macOS `/var` → `/private/var` and `/tmp` → `/private/tmp` symlinked working directories across vendor session stores.
+- **Dynamic agent allowlist (`src/state/state.ts`, `src/prompt.ts`):** Replaced hardcoded `['agy', 'cursor', 'grok', 'claude']` checks with `AGENT_ORDER` from `src/config.ts`.
+- **Cross-OS CI & test suite (`tests/run.ts`, `.github/workflows/test.yml`):** Updated `tests/run.ts` (`110` tests) to pass natively across Linux, macOS, and Windows; expanded GitHub Actions matrix to `ubuntu-latest`, `macos-latest`, and `windows-latest` across Node 22, 24, and 26.
+- **Roadmap (`ROADMAP.md`):** Added product roadmap covering Horizon 1 (v1.0 distribution, Big-6 CLIs, vendor store resilience), Horizon 2 (serial role-based pipeline handoffs: Architect → Plan → Dev → QA → Dual-Control Signoff), and Horizon 3 (universal local agent state standard & `kala mcp`).
+
 ## 0.8.1 — 2026-11-28
 
 Automatic continuous checkpointing hook setup on `kala init`.

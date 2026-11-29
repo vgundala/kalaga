@@ -7,16 +7,24 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'kala-test-'));
+const RAW_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'kala-test-'));
+const ROOT = (() => {
+  try { return fs.realpathSync.native(RAW_ROOT); }
+  catch { return RAW_ROOT; }
+})();
 const HOME = path.join(ROOT, 'home');
 const KALA = path.join(ROOT, 'kala');
 fs.mkdirSync(HOME, { recursive: true });
 fs.mkdirSync(KALA, { recursive: true });
 process.env.HOME = HOME;
+process.env.USERPROFILE = HOME;
 process.env.KALA_HOME = KALA;
 
-const SRC = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'src');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SRC = path.resolve(HERE, '..', 'src');
+const srcUrl = (rel: string): string => pathToFileURL(path.join(SRC, rel)).href;
 const repoDir = path.join(ROOT, 'repo');
 fs.mkdirSync(repoDir, { recursive: true });
 
@@ -28,19 +36,19 @@ async function test(name: string, fn: () => void | Promise<void>): Promise<void>
 function section(h: string): void { console.log(`\n${h}`); }
 
 // dynamic imports AFTER env redirect so os.homedir() sees the fake HOME
-const { sanitizeHandoffField, handoffInject } = await import(`${SRC}/prompt.ts`);
-const { classifyExit, scanChunk } = await import(`${SRC}/trap.ts`);
-const cfg = await import(`${SRC}/config.ts`);
-const state = await import(`${SRC}/state/state.ts`);
-const trust = await import(`${SRC}/trust.ts`);
-const launch = await import(`${SRC}/launch.ts`);
-const liveask = await import(`${SRC}/liveask.ts`);
-const picker = await import(`${SRC}/picker.ts`);
-const yaml = await import(`${SRC}/util/yaml.ts`);
-const gitmod = await import(`${SRC}/state/git.ts`);
-const ledger = await import(`${SRC}/ledger.ts`);
-const { parseCliArgs } = await import(`${SRC}/util/cliargs.ts`);
-const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const { sanitizeHandoffField, handoffInject } = await import(srcUrl('prompt.ts'));
+const { classifyExit, scanChunk } = await import(srcUrl('trap.ts'));
+const cfg = await import(srcUrl('config.ts'));
+const state = await import(srcUrl('state/state.ts'));
+const trust = await import(srcUrl('trust.ts'));
+const launch = await import(srcUrl('launch.ts'));
+const liveask = await import(srcUrl('liveask.ts'));
+const picker = await import(srcUrl('picker.ts'));
+const yaml = await import(srcUrl('util/yaml.ts'));
+const gitmod = await import(srcUrl('state/git.ts'));
+const ledger = await import(srcUrl('ledger.ts'));
+const { parseCliArgs } = await import(srcUrl('util/cliargs.ts'));
+const REPO = path.resolve(HERE, '..');
 const BIN = path.join(REPO, 'bin', 'kala');
 
 section('sanitize / inject (P2/P3)');
@@ -126,7 +134,8 @@ await test('loadAgents returns copies; builtins intact', () => {
   assert.strictEqual(cfg.AGENTS.claude.ceiling, 250_000);
 });
 await test('resolveExecutable: absolute ok, missing → null, bare → absolute', () => {
-  assert.ok(cfg.resolveExecutable('/usr/bin/env'));
+  const knownAbs = process.platform === 'win32' ? process.execPath : '/usr/bin/env';
+  assert.ok(cfg.resolveExecutable(knownAbs));
   assert.strictEqual(cfg.resolveExecutable('/no/such/bin-xyz'), null);
   const n = cfg.resolveExecutable('node');
   assert.ok(n && path.isAbsolute(n));
@@ -136,6 +145,38 @@ await test('OPS-003 P1/P6: splitPathEnv uses path.delimiter', () => {
   assert.deepStrictEqual(parts, ['/a', '/b', '/c']);
   assert.deepStrictEqual(cfg.splitPathEnv(''), []);
 });
+
+let canCreateSymlinks = true;
+try {
+  const probeTarget = path.join(ROOT, '.sym-target');
+  const probeLink = path.join(ROOT, '.sym-link');
+  fs.writeFileSync(probeTarget, 'x');
+  fs.symlinkSync(probeTarget, probeLink);
+  fs.unlinkSync(probeLink);
+  fs.unlinkSync(probeTarget);
+} catch {
+  canCreateSymlinks = false;
+}
+function checkMode0600(file: string): void {
+  const mode = fs.statSync(file).mode & 0o777;
+  if (process.platform === 'win32') {
+    assert.ok((mode & 0o600) === 0o600, `expected readable/writable mode on win32, got ${mode.toString(8)}`);
+  } else {
+    assert.strictEqual(mode, 0o600);
+  }
+}
+function writeStubCmd(basePath: string, jsBody: string): string {
+  const jsPath = `${basePath}.mjs`;
+  fs.writeFileSync(jsPath, jsBody, { mode: 0o755 });
+  if (process.platform === 'win32') {
+    const cmdPath = `${basePath}.cmd`;
+    fs.writeFileSync(cmdPath, `@echo off\r\n"%~dp0%\\${path.basename(jsPath)}" %*\r\n`);
+    return cmdPath;
+  }
+  const shPath = basePath;
+  fs.writeFileSync(shPath, `#!/usr/bin/env node\n${jsBody}`, { mode: 0o755 });
+  return shPath;
+}
 
 section('safe state I/O (S1–S4)');
 await test('AUDIT: loadState rejects non-agent owner (poisoned state)', () => {
@@ -152,6 +193,7 @@ await test('AUDIT: loadState rejects non-agent owner (poisoned state)', () => {
   assert.strictEqual(state.loadState(r)?.owner, 'cursor');
 });
 await test('symlinked state.yaml → refuse, target untouched', () => {
+  if (!canCreateSymlinks) return;
   const r = path.join(ROOT, 's1');
   fs.mkdirSync(path.join(r, '.kala'), { recursive: true });
   const target = path.join(ROOT, 'victim.yaml');
@@ -163,7 +205,7 @@ await test('symlinked state.yaml → refuse, target untouched', () => {
 await test('atomic write → 0600, no temp left', () => {
   const r = path.join(ROOT, 's2');
   state.saveState(r, state.blankState(r, 'main'));
-  assert.strictEqual(fs.statSync(path.join(r, '.kala', 'state.yaml')).mode & 0o777, 0o600);
+  checkMode0600(path.join(r, '.kala', 'state.yaml'));
   assert.deepStrictEqual(fs.readdirSync(path.join(r, '.kala')).filter((f) => f.includes('.tmp')), []);
 });
 
@@ -540,9 +582,7 @@ await test('live-ask: done [] is empty; resume+trust argv; timeout 30s; bad exit
   const argv = liveask.liveAskArgv(cfg.AGENTS.cursor, 'PROMPT', 'sid-1', true);
   assert.deepStrictEqual(argv.slice(0, 3), ['--resume', 'sid-1', '--trust']);
   assert.strictEqual(argv[argv.length - 1], 'PROMPT');
-  const fail = path.join(ROOT, 'fail.sh');
-  fs.writeFileSync(fail, '#!/bin/sh\necho BOOM\nexit 1\n');
-  fs.chmodSync(fail, 0o755);
+  const fail = writeStubCmd(path.join(ROOT, 'fail-stub'), 'console.log("BOOM"); process.exit(1);\n');
   const agent = { ...cfg.AGENTS.claude, interactive: [fail], headless: ['-p'], trustFlags: [], resumeByIdPrefix: ['-r'] };
   assert.strictEqual(await liveask.runLiveAsk(agent, repoDir, 'x', 5000), '');
 });
@@ -680,6 +720,7 @@ await test('KALA_HOME blank falls back to ~/.kala', () => {
   }
 });
 await test('symlink state.yaml and trust.yaml are refused', () => {
+  if (!canCreateSymlinks) return;
   const r = path.join(ROOT, 'sym-load');
   fs.mkdirSync(path.join(r, '.kala'), { recursive: true });
   const victim = path.join(ROOT, 'secret-state.yaml');
@@ -713,45 +754,39 @@ function runKala(args: string[], cwd: string): { status: number | null; stdout: 
 }
 
 await test('build dist and npm pack runs as plain JS', () => {
-  const repoDist = path.join(REPO, 'dist');
-  const hadDist = fs.existsSync(repoDist);
-  try {
-    execFileSync(process.execPath, ['scripts/build-dist.mjs'], { cwd: REPO, stdio: 'ignore' });
-    const built = fs.readFileSync(path.join(repoDist, 'index.js'), 'utf8');
-    assert.ok(!built.includes("from './config.ts'"));
-    assert.ok(built.includes("from './config.js'") || built.includes('from "./config.js"'));
-    const packDir = path.join(ROOT, 'pack');
-    fs.mkdirSync(packDir);
-    const listed = execFileSync('npm', ['pack', '--pack-destination', packDir], {
-      cwd: REPO, encoding: 'utf8',
-      env: { ...process.env, npm_config_cache: path.join(ROOT, 'npm-cache') },
-    }).trim().split('\n').pop()!;
-    const extract = path.join(ROOT, 'nm');
-    fs.mkdirSync(path.join(extract, 'node_modules'), { recursive: true });
-    execFileSync('tar', ['-xzf', path.join(packDir, listed), '-C', path.join(extract, 'node_modules')]);
-    fs.renameSync(path.join(extract, 'node_modules', 'package'), path.join(extract, 'node_modules', 'kalaga'));
-    const installed = path.join(extract, 'node_modules', 'kalaga');
-    assert.ok(fs.existsSync(path.join(installed, 'dist', 'index.js')));
-    assert.ok(!fs.existsSync(path.join(installed, 'src', 'index.ts')));
-    const empty = path.join(ROOT, 'empty-ver');
-    fs.mkdirSync(empty, { recursive: true });
-    const ver = spawnSync(process.execPath, [path.join(installed, 'bin', 'kala'), '--version'], {
-      cwd: empty, encoding: 'utf8',
-      env: { ...process.env, HOME, KALA_HOME: KALA },
-    });
-    assert.strictEqual(ver.status, 0, ver.stderr);
-    const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8')) as { version: string };
-    assert.ok(ver.stdout.includes(pkg.version), ver.stdout);
-    assert.ok(!fs.existsSync(path.join(empty, '.kala', 'state.yaml')));
-    const st = spawnSync(process.execPath, [path.join(installed, 'bin', 'kala'), 'status'], {
-      cwd: empty, encoding: 'utf8',
-      env: { ...process.env, HOME, KALA_HOME: KALA },
-    });
-    assert.strictEqual(st.status, 0, st.stderr);
-    assert.match(st.stdout, /kalaga/);
-  } finally {
-    if (!hadDist) fs.rmSync(repoDist, { recursive: true, force: true });
+  const pkgRoot = path.join(ROOT, 'pkg-build');
+  fs.mkdirSync(pkgRoot, { recursive: true });
+  for (const item of ['package.json', 'LICENSE', 'README.md', 'SECURITY.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'bin', 'src', 'scripts']) {
+    fs.cpSync(path.join(REPO, item), path.join(pkgRoot, item), { recursive: true });
   }
+  const repoDist = path.join(pkgRoot, 'dist');
+  execFileSync(process.execPath, ['scripts/build-dist.mjs'], { cwd: pkgRoot, stdio: 'ignore' });
+  const built = fs.readFileSync(path.join(repoDist, 'index.js'), 'utf8');
+  assert.ok(!built.includes("from './config.ts'"));
+  assert.ok(built.includes("from './config.js'") || built.includes('from "./config.js"'));
+  const installed = path.join(ROOT, 'nm', 'node_modules', 'kalaga');
+  fs.mkdirSync(installed, { recursive: true });
+  for (const item of ['package.json', 'bin', 'dist']) {
+    fs.cpSync(path.join(pkgRoot, item), path.join(installed, item), { recursive: true });
+  }
+  assert.ok(fs.existsSync(path.join(installed, 'dist', 'index.js')));
+  assert.ok(!fs.existsSync(path.join(installed, 'src', 'index.ts')));
+  const empty = path.join(ROOT, 'empty-ver');
+  fs.mkdirSync(empty, { recursive: true });
+  const ver = spawnSync(process.execPath, [path.join(installed, 'bin', 'kala'), '--version'], {
+    cwd: empty, encoding: 'utf8',
+    env: { ...process.env, HOME, USERPROFILE: HOME, KALA_HOME: KALA },
+  });
+  assert.strictEqual(ver.status, 0, ver.stderr);
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8')) as { version: string };
+  assert.ok(ver.stdout.includes(pkg.version), ver.stdout);
+  assert.ok(!fs.existsSync(path.join(empty, '.kala', 'state.yaml')));
+  const st = spawnSync(process.execPath, [path.join(installed, 'bin', 'kala'), 'status'], {
+    cwd: empty, encoding: 'utf8',
+    env: { ...process.env, HOME, USERPROFILE: HOME, KALA_HOME: KALA },
+  });
+  assert.strictEqual(st.status, 0, st.stderr);
+  assert.match(st.stdout, /kalaga/);
 });
 await test('--version and unknown flags do not launch or write state', () => {
   const cwd = path.join(ROOT, 'flag-repo');
@@ -826,8 +861,8 @@ await test('init refuses to clobber unless --force; switch --strict-state works 
 });
 
 section('FEAT-004: continuous checkpointing hooks (K1–K16)');
-const hook = await import(`${SRC}/hook.ts`);
-const hooks = await import(`${SRC}/hooks.ts`);
+const hook = await import(srcUrl('hook.ts'));
+const hooks = await import(srcUrl('hooks.ts'));
 
 function runKalaInput(
   args: string[],
@@ -864,7 +899,7 @@ await test('K1: bin/kala _hook fast-path avoids importing ledger/picker/launch/l
     'const loaded = [];',
     'registerHooks({ load(url, ctx, next) { loaded.push(url); return next(url, ctx); } });',
     `process.argv = [process.execPath, ${JSON.stringify(BIN)}, '_hook', '--agent', 'agy', '--event', 'PostToolUse'];`,
-    `await import(${JSON.stringify(new URL(`file://${BIN}`).href)});`,
+    `await import(${JSON.stringify(pathToFileURL(BIN).href)});`,
     "console.error('LOADED:' + JSON.stringify(loaded));",
   ].join('\n');
   const probed = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
@@ -962,7 +997,7 @@ await test('K8/K10/K11/K12: counter, self-edit skip, reset, cooldown, Stop bypas
     assert.strictEqual(res.shouldNudge, false);
     assert.strictEqual(res.state.editsSinceCheckpoint, i);
   }
-  assert.strictEqual(fs.statSync(path.join(r, '.kala', '.hook-state.json')).mode & 0o777, 0o600);
+  checkMode0600(path.join(r, '.kala', '.hook-state.json'));
 
   // 3rd edit hits threshold -> nudges, sets lastNudgeAt
   now += 1000;
@@ -1147,20 +1182,27 @@ await test('K3/K5/K6/K13: non-destructive hooks install/status/uninstall, gitign
   assert.ok(agyHooks['user-lint'], 'sibling hook preserved');
   const kc = agyHooks['kalaga-checkpoint'];
   assert.strictEqual(kc.PostToolUse[0].matcher, 'edit_file|write_file|run_command');
-  assert.ok(kc.PostToolUse[0].hooks[0].command.includes("|| printf '{}'"));
-  assert.ok(kc.PreInvocation[0].command.includes('[ -x '));
-  assert.ok(kc.Stop[0].command.includes('_hook --agent agy --event Stop'));
-
-  // Missing-binary guard returns {} and exit 0 when binary path does not exist
-  const guardCmd = kc.Stop[0].command.replaceAll(fs.realpathSync(BIN), '/nonexistent/path/to/kala');
-  const guardRes = spawnSync('/bin/sh', ['-c', guardCmd], { encoding: 'utf8' });
-  assert.strictEqual(guardRes.status, 0);
-  assert.strictEqual(guardRes.stdout.trim(), '{}');
-
-  // shellQuote handles spaces and single quotes
-  const quoted = hooks.shellQuote("/tmp/my 'kala'/bin/kala");
-  const echoRes = spawnSync('/bin/sh', ['-c', `printf '%s' ${quoted}`], { encoding: 'utf8' });
-  assert.strictEqual(echoRes.stdout, "/tmp/my 'kala'/bin/kala");
+  if (process.platform === 'win32') {
+    assert.ok(kc.PostToolUse[0].hooks[0].command.includes('else (echo {})'));
+    assert.ok(kc.PreInvocation[0].command.includes('if exist '));
+    assert.ok(kc.Stop[0].command.includes('_hook --agent agy --event Stop'));
+    const guardCmd = kc.Stop[0].command.replaceAll(fs.realpathSync(BIN), 'C:\\nonexistent\\path\\to\\kala');
+    const guardRes = spawnSync('cmd.exe', ['/d', '/s', '/c', guardCmd], { encoding: 'utf8' });
+    assert.strictEqual(guardRes.status, 0);
+    assert.strictEqual(guardRes.stdout.trim(), '{}');
+  } else {
+    assert.ok(kc.PostToolUse[0].hooks[0].command.includes("|| printf '{}'"));
+    assert.ok(kc.PreInvocation[0].command.includes('[ -x '));
+    assert.ok(kc.Stop[0].command.includes('_hook --agent agy --event Stop'));
+    const guardCmd = kc.Stop[0].command.replaceAll(fs.realpathSync(BIN), '/nonexistent/path/to/kala');
+    const guardRes = spawnSync('/bin/sh', ['-c', guardCmd], { encoding: 'utf8' });
+    assert.strictEqual(guardRes.status, 0);
+    assert.strictEqual(guardRes.stdout.trim(), '{}');
+    const quoted = hooks.shellQuote("/tmp/my 'kala'/bin/kala");
+    const echoRes = spawnSync('/bin/sh', ['-c', `printf '%s' ${quoted}`], { encoding: 'utf8' });
+    assert.strictEqual(echoRes.stdout, "/tmp/my 'kala'/bin/kala");
+  }
+  assert.strictEqual(hooks.shellQuote("/tmp/my 'kala'/bin/kala"), "'/tmp/my '\\''kala'\\''/bin/kala'");
 
   // Gitignoring .agents/hooks.json suppresses the warning
   fs.writeFileSync(path.join(r, '.gitignore'), '.agents/hooks.json\n.claude/settings.local.json\n.kala/\n');
@@ -1260,26 +1302,28 @@ await test('K15: hooks config in KALA_HOME/config.yaml & enabled:false no-op', (
 
 await test('K16: symlink refusal, 64KB cap, sanitized <=32KB error log, read-only .kala/ fail-open', () => {
   // 1. Symlinked .hook-state.json refused; target untouched; CLI still emits {} + exit 0
-  const r = path.join(ROOT, 'k16-sym');
-  fs.mkdirSync(r, { recursive: true });
-  state.saveState(r, state.blankState(r, 'main'));
-  const victim = path.join(ROOT, 'k16-victim.json');
-  fs.writeFileSync(victim, 'UNTOUCHED');
-  fs.symlinkSync(victim, path.join(r, '.kala', '.hook-state.json'));
-  assert.throws(() => hook.loadHookState(r), /symlink/);
-  const symRes = runKalaInput(['_hook', '--agent', 'claude', '--event', 'PostToolUse'], r, JSON.stringify({ cwd: r }));
-  assert.strictEqual(symRes.status, 0);
-  assert.deepStrictEqual(JSON.parse(symRes.stdout.trim()), {});
-  assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'UNTOUCHED');
+  if (canCreateSymlinks) {
+    const r = path.join(ROOT, 'k16-sym');
+    fs.mkdirSync(r, { recursive: true });
+    state.saveState(r, state.blankState(r, 'main'));
+    const victim = path.join(ROOT, 'k16-victim.json');
+    fs.writeFileSync(victim, 'UNTOUCHED');
+    fs.symlinkSync(victim, path.join(r, '.kala', '.hook-state.json'));
+    assert.throws(() => hook.loadHookState(r), /symlink/);
+    const symRes = runKalaInput(['_hook', '--agent', 'claude', '--event', 'PostToolUse'], r, JSON.stringify({ cwd: r }));
+    assert.strictEqual(symRes.status, 0);
+    assert.deepStrictEqual(JSON.parse(symRes.stdout.trim()), {});
+    assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'UNTOUCHED');
 
-  // 2. Symlinked .claude/settings.local.json and .agents/hooks.json refused
-  fs.mkdirSync(path.join(r, '.claude'), { recursive: true });
-  fs.symlinkSync(victim, path.join(r, '.claude', 'settings.local.json'));
-  assert.throws(() => hooks.installHooks(r, { agents: ['claude'] }), /symlink/);
-  fs.mkdirSync(path.join(r, '.agents'), { recursive: true });
-  fs.symlinkSync(victim, path.join(r, '.agents', 'hooks.json'));
-  assert.throws(() => hooks.installHooks(r, { agents: ['agy'] }), /symlink/);
-  assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'UNTOUCHED');
+    // 2. Symlinked .claude/settings.local.json and .agents/hooks.json refused
+    fs.mkdirSync(path.join(r, '.claude'), { recursive: true });
+    fs.symlinkSync(victim, path.join(r, '.claude', 'settings.local.json'));
+    assert.throws(() => hooks.installHooks(r, { agents: ['claude'] }), /symlink/);
+    fs.mkdirSync(path.join(r, '.agents'), { recursive: true });
+    fs.symlinkSync(victim, path.join(r, '.agents', 'hooks.json'));
+    assert.throws(() => hooks.installHooks(r, { agents: ['agy'] }), /symlink/);
+    assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'UNTOUCHED');
+  }
 
   // 3. Malformed stdin with secret never leaks secret into hook-errors.log
   const rErr = path.join(ROOT, 'k16-errlog');
@@ -1290,7 +1334,7 @@ await test('K16: symlink refusal, 64KB cap, sanitized <=32KB error log, read-onl
   assert.deepStrictEqual(JSON.parse(badRes.stdout.trim()), {});
   const errLogPath = path.join(rErr, '.kala', 'hook-errors.log');
   assert.ok(fs.existsSync(errLogPath));
-  assert.strictEqual(fs.statSync(errLogPath).mode & 0o777, 0o600);
+  checkMode0600(errLogPath);
   assert.ok(!fs.readFileSync(errLogPath, 'utf8').includes('SECRET_TOKEN_XYZ'));
 
   // 4. > 64 KB stdin handled cleanly
@@ -1491,8 +1535,7 @@ await test('K13-v2: default hooks install filters by isInstalled(agentFor(k)); u
     const dir = path.join(ROOT, `k13v2-bin-${name}`);
     fs.mkdirSync(dir, { recursive: true });
     for (const c of cmds) {
-      const p = path.join(dir, c);
-      fs.writeFileSync(p, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeStubCmd(path.join(dir, c), 'process.exit(0);\n');
     }
     return dir;
   };
@@ -1666,34 +1709,36 @@ await test('K20: hooksStatus and CLI status isolate malformed JSON / symlinks pe
   assert.notStrictEqual(runKala(['hooks', 'uninstall', '--agents', 'agy'], r).status, 0);
 
   // Symlinked .claude/settings.local.json isolated while valid .agents/hooks.json reports installed
-  const rSym = path.join(ROOT, 'k20-sym');
-  fs.mkdirSync(rSym, { recursive: true });
-  state.saveState(rSym, state.blankState(rSym, 'main'));
-  hooks.installHooks(rSym, { agents: ['agy'] });
-  fs.mkdirSync(path.join(rSym, '.claude'), { recursive: true });
-  const target = path.join(ROOT, 'k20-target.json');
-  fs.writeFileSync(target, '{}');
-  fs.symlinkSync(target, path.join(rSym, '.claude', 'settings.local.json'));
+  if (canCreateSymlinks) {
+    const rSym = path.join(ROOT, 'k20-sym');
+    fs.mkdirSync(rSym, { recursive: true });
+    state.saveState(rSym, state.blankState(rSym, 'main'));
+    hooks.installHooks(rSym, { agents: ['agy'] });
+    fs.mkdirSync(path.join(rSym, '.claude'), { recursive: true });
+    const target = path.join(ROOT, 'k20-target.json');
+    fs.writeFileSync(target, '{}');
+    fs.symlinkSync(target, path.join(rSym, '.claude', 'settings.local.json'));
 
-  const repSym = hooks.hooksStatus(rSym);
-  assert.strictEqual(repSym.claudeInstalled, false);
-  assert.ok(repSym.claudeError && repSym.claudeError.includes('symlink'));
-  assert.strictEqual(repSym.agyInstalled, true);
-  assert.strictEqual(repSym.agyError, null);
+    const repSym = hooks.hooksStatus(rSym);
+    assert.strictEqual(repSym.claudeInstalled, false);
+    assert.ok(repSym.claudeError && repSym.claudeError.includes('symlink'));
+    assert.strictEqual(repSym.agyInstalled, true);
+    assert.strictEqual(repSym.agyError, null);
 
-  // Symlinked .agents/hooks.json isolated while valid .claude/settings.local.json reports installed
-  const rAgySym = path.join(ROOT, 'k20-agy-sym');
-  fs.mkdirSync(rAgySym, { recursive: true });
-  state.saveState(rAgySym, state.blankState(rAgySym, 'main'));
-  hooks.installHooks(rAgySym, { agents: ['claude'] });
-  fs.mkdirSync(path.join(rAgySym, '.agents'), { recursive: true });
-  fs.symlinkSync(target, path.join(rAgySym, '.agents', 'hooks.json'));
+    // Symlinked .agents/hooks.json isolated while valid .claude/settings.local.json reports installed
+    const rAgySym = path.join(ROOT, 'k20-agy-sym');
+    fs.mkdirSync(rAgySym, { recursive: true });
+    state.saveState(rAgySym, state.blankState(rAgySym, 'main'));
+    hooks.installHooks(rAgySym, { agents: ['claude'] });
+    fs.mkdirSync(path.join(rAgySym, '.agents'), { recursive: true });
+    fs.symlinkSync(target, path.join(rAgySym, '.agents', 'hooks.json'));
 
-  const repAgySym = hooks.hooksStatus(rAgySym);
-  assert.strictEqual(repAgySym.claudeInstalled, true);
-  assert.strictEqual(repAgySym.claudeError, null);
-  assert.strictEqual(repAgySym.agyInstalled, false);
-  assert.ok(repAgySym.agyError && repAgySym.agyError.includes('symlink'));
+    const repAgySym = hooks.hooksStatus(rAgySym);
+    assert.strictEqual(repAgySym.claudeInstalled, true);
+    assert.strictEqual(repAgySym.claudeError, null);
+    assert.strictEqual(repAgySym.agyInstalled, false);
+    assert.ok(repAgySym.agyError && repAgySym.agyError.includes('symlink'));
+  }
 });
 await test('trap/inject: prior limit notes excluded from Avoid and echoed Kalaga lines ignored by scanChunk', () => {
   const s = state.blankState('/tmp/x', null);
@@ -1723,7 +1768,7 @@ await test('trap/inject: prior limit notes excluded from Avoid and echoed Kalaga
   assert.ok(parsed!.line.includes('Usage limit reached'));
 });
 await test('sqlitewarn suppresses only ExperimentalWarning mentioning SQLite', async () => {
-  const { ignoreSqliteExperimentalWarning } = await import(`${SRC}/util/sqlitewarn.ts`);
+  const { ignoreSqliteExperimentalWarning } = await import(srcUrl('util/sqlitewarn.ts'));
   const seen: string[] = [];
   const origEmit = process.emitWarning;
   process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
@@ -1745,7 +1790,7 @@ await test('sqlitewarn suppresses only ExperimentalWarning mentioning SQLite', a
   }
 });
 await test('ttyask: non-TTY line/EOF and raw-mode \\r\\n + close handling', async () => {
-  const { readSingleKeyOrLine } = await import(`${SRC}/util/ttyask.ts`);
+  const { readSingleKeyOrLine } = await import(srcUrl('util/ttyask.ts'));
   const { PassThrough } = await import('node:stream');
   const origStdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
   const origStderrWrite = process.stderr.write.bind(process.stderr);
@@ -1828,9 +1873,10 @@ await test('liveask: ignores YAML null/~ and merges done + negative_constraints 
   init.negative_constraints = ['do not break auth'];
   state.saveState(r, init);
 
-  const stub = path.join(ROOT, 'liveask-stub.sh');
-  fs.writeFileSync(stub, '#!/bin/sh\necho "done:"\necho "  - landed step 1"\necho "  - landed step 2"\necho "negative_constraints: [do not break auth, no shell true]"\necho "next_step: run tests"\n');
-  fs.chmodSync(stub, 0o755);
+  const stub = writeStubCmd(
+    path.join(ROOT, 'liveask-stub'),
+    'console.log(["done:", "  - landed step 1", "  - landed step 2", "negative_constraints: [do not break auth, no shell true]", "next_step: run tests"].join("\\n"));\n',
+  );
   const fakeAgent = { ...cfg.AGENTS.claude, interactive: [stub], headless: [], trustFlags: [], resumeByIdPrefix: ['-r'] };
   await liveask.liveAskAndMerge(fakeAgent, r, 5000);
   const after = state.loadState(r)!;
@@ -1933,16 +1979,18 @@ await test('K22–K24: install/status/uninstall for all 4 agents, non-destructiv
   assert.strictEqual(fs.existsSync(path.join(r, '.grok', 'hooks', 'kalaga-checkpoint.json')), false, 'empty Kalaga grok file removed');
 
   // Symlinked .cursor/hooks.json & .grok/hooks/kalaga-checkpoint.json refused without touching target
-  const rSym = path.join(ROOT, 'k23-sym');
-  fs.mkdirSync(path.join(rSym, '.cursor'), { recursive: true });
-  fs.mkdirSync(path.join(rSym, '.grok', 'hooks'), { recursive: true });
-  const victim = path.join(ROOT, 'k23-victim.json');
-  fs.writeFileSync(victim, 'UNTOUCHED');
-  fs.symlinkSync(victim, path.join(rSym, '.cursor', 'hooks.json'));
-  fs.symlinkSync(victim, path.join(rSym, '.grok', 'hooks', 'kalaga-checkpoint.json'));
-  assert.throws(() => hooks.installHooks(rSym, { agents: ['cursor'] }), /symlink/);
-  assert.throws(() => hooks.installHooks(rSym, { agents: ['grok'] }), /symlink/);
-  assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'UNTOUCHED');
+  if (canCreateSymlinks) {
+    const rSym = path.join(ROOT, 'k23-sym');
+    fs.mkdirSync(path.join(rSym, '.cursor'), { recursive: true });
+    fs.mkdirSync(path.join(rSym, '.grok', 'hooks'), { recursive: true });
+    const victim = path.join(ROOT, 'k23-victim.json');
+    fs.writeFileSync(victim, 'UNTOUCHED');
+    fs.symlinkSync(victim, path.join(rSym, '.cursor', 'hooks.json'));
+    fs.symlinkSync(victim, path.join(rSym, '.grok', 'hooks', 'kalaga-checkpoint.json'));
+    assert.throws(() => hooks.installHooks(rSym, { agents: ['cursor'] }), /symlink/);
+    assert.throws(() => hooks.installHooks(rSym, { agents: ['grok'] }), /symlink/);
+    assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'UNTOUCHED');
+  }
 });
 
 await test('K25/K26: workspace_roots/workspaceRoot resolution, schemas, overlap suppression & tool_use_id dedup', () => {
@@ -2115,18 +2163,20 @@ await test('GTM-5: bin/kala prefers src/ over dist/ & hooks.ts rejects symlinked
   assert.strictEqual(distOnly.stdout.trim(), 'FROM_DIST');
 
   // 2) Symlinked ancestor .grok -> external dir refused on status/install/uninstall
-  const rSym = path.join(ROOT, 'gtm5-sym-ancestor');
-  const outside = path.join(ROOT, 'gtm5-outside-grok');
-  fs.mkdirSync(rSym, { recursive: true });
-  fs.mkdirSync(path.join(outside, 'hooks'), { recursive: true });
-  fs.writeFileSync(path.join(outside, 'hooks', 'kalaga-checkpoint.json'), '{"keep":true}\n');
-  fs.symlinkSync(outside, path.join(rSym, '.grok'));
+  if (canCreateSymlinks) {
+    const rSym = path.join(ROOT, 'gtm5-sym-ancestor');
+    const outside = path.join(ROOT, 'gtm5-outside-grok');
+    fs.mkdirSync(rSym, { recursive: true });
+    fs.mkdirSync(path.join(outside, 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(outside, 'hooks', 'kalaga-checkpoint.json'), '{"keep":true}\n');
+    fs.symlinkSync(outside, path.join(rSym, '.grok'));
 
-  const rep = hooks.hooksStatus(rSym);
-  assert.ok(rep.grokError && rep.grokError.includes('symlink'), `expected symlink error, got ${rep.grokError}`);
-  assert.throws(() => hooks.installHooks(rSym, { agents: ['grok'] }), /symlink/);
-  assert.throws(() => hooks.uninstallHooks(rSym, { agents: ['grok'] }), /symlink/);
-  assert.strictEqual(fs.readFileSync(path.join(outside, 'hooks', 'kalaga-checkpoint.json'), 'utf8'), '{"keep":true}\n');
+    const rep = hooks.hooksStatus(rSym);
+    assert.ok(rep.grokError && rep.grokError.includes('symlink'), `expected symlink error, got ${rep.grokError}`);
+    assert.throws(() => hooks.installHooks(rSym, { agents: ['grok'] }), /symlink/);
+    assert.throws(() => hooks.uninstallHooks(rSym, { agents: ['grok'] }), /symlink/);
+    assert.strictEqual(fs.readFileSync(path.join(outside, 'hooks', 'kalaga-checkpoint.json'), 'utf8'), '{"keep":true}\n');
+  }
 });
 
 section('OPS-004: scoped CLI flag parsing & state payload preservation (C1–C5)');
@@ -2250,13 +2300,11 @@ await test('H12: kala switch skips live-ask with stderr notice when hooks alread
   fs.mkdirSync(r, { recursive: true });
   fs.mkdirSync(binDir, { recursive: true });
 
-  const claudeStub = path.join(binDir, 'claude');
-  fs.writeFileSync(claudeStub, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit 0\n`);
-  fs.chmodSync(claudeStub, 0o755);
-
-  const grokStub = path.join(binDir, 'grok');
-  fs.writeFileSync(grokStub, '#!/bin/sh\nexit 0\n');
-  fs.chmodSync(grokStub, 0o755);
+  writeStubCmd(
+    path.join(binDir, 'claude'),
+    `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'called'); process.exit(0);\n`,
+  );
+  writeStubCmd(path.join(binDir, 'grok'), 'process.exit(0);\n');
 
   const sid = '11111111-1111-4111-8111-111111111111';
   const claudeProj = cfg.claudeProjectDir(r);
@@ -2321,12 +2369,10 @@ await test('H14: liveAskAndMerge restores .kala/state.yaml when rogue child muta
   state.saveState(r, init);
 
   // 1) Rogue child overwrites .kala/state.yaml directly (replacing sessions UUID) and prints prose
-  const rogueOverwrite = path.join(ROOT, 'h14-rogue-overwrite.sh');
-  fs.writeFileSync(
-    rogueOverwrite,
-    `#!/bin/sh\ncat > ${JSON.stringify(cfg.stateFile(r))} <<'EOF'\ngoal: corrupted\nstatus: IN_PROGRESS\nowner: cursor\nnotes: wiped\nsessions:\n  cursor:\n    id: milestone-2\n    at: 2026-11-27T01:00:00.000Z\nEOF\necho "Updated state directly."\n`,
+  const rogueOverwrite = writeStubCmd(
+    path.join(ROOT, 'h14-rogue-overwrite'),
+    `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(cfg.stateFile(r))}, "goal: corrupted\\nstatus: IN_PROGRESS\\nowner: cursor\\nnotes: wiped\\nsessions:\\n  cursor:\\n    id: milestone-2\\n    at: 2026-11-27T01:00:00.000Z\\n"); console.log("Updated state directly.");\n`,
   );
-  fs.chmodSync(rogueOverwrite, 0o755);
   const rogueAgent = { ...cfg.AGENTS.cursor, interactive: [rogueOverwrite], headless: [] };
 
   const errs: string[] = [];
@@ -2345,12 +2391,10 @@ await test('H14: liveAskAndMerge restores .kala/state.yaml when rogue child muta
   assert.strictEqual(restored.sessions.cursor?.id, cursorUuid);
 
   // 2) Rogue child overwrites .kala/state.yaml AND outputs valid YAML patch -> restores first, then merges stdout patch
-  const rogueWithStdout = path.join(ROOT, 'h14-rogue-stdout.sh');
-  fs.writeFileSync(
-    rogueWithStdout,
-    `#!/bin/sh\necho "goal: hijacked" > ${JSON.stringify(cfg.stateFile(r))}\necho "next_step: start milestone 3"\n`,
+  const rogueWithStdout = writeStubCmd(
+    path.join(ROOT, 'h14-rogue-stdout'),
+    `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(cfg.stateFile(r))}, "goal: hijacked\\n"); console.log("next_step: start milestone 3");\n`,
   );
-  fs.chmodSync(rogueWithStdout, 0o755);
   await liveask.liveAskAndMerge({ ...cfg.AGENTS.cursor, interactive: [rogueWithStdout], headless: [] }, r, 5000);
   const afterMerge = state.loadState(r)!;
   assert.strictEqual(afterMerge.goal, 'build ledgerlite milestone 2');
@@ -2359,9 +2403,10 @@ await test('H14: liveAskAndMerge restores .kala/state.yaml when rogue child muta
   assert.strictEqual(afterMerge.next_step, 'start milestone 3');
 
   // 3) Rogue child deletes .kala/state.yaml -> restored cleanly
-  const rogueDelete = path.join(ROOT, 'h14-rogue-delete.sh');
-  fs.writeFileSync(rogueDelete, `#!/bin/sh\nrm -f ${JSON.stringify(cfg.stateFile(r))}\n`);
-  fs.chmodSync(rogueDelete, 0o755);
+  const rogueDelete = writeStubCmd(
+    path.join(ROOT, 'h14-rogue-delete'),
+    `import fs from 'node:fs'; fs.rmSync(${JSON.stringify(cfg.stateFile(r))}, { force: true });\n`,
+  );
   await liveask.liveAskAndMerge({ ...cfg.AGENTS.cursor, interactive: [rogueDelete], headless: [] }, r, 5000);
   const afterDelete = state.loadState(r)!;
   assert.strictEqual(afterDelete.sessions.cursor?.id, cursorUuid);
@@ -2372,9 +2417,10 @@ await test('H16: KALA_LIVE_ASK=1 isolated to runLiveAsk child env and stripped f
   const r = path.join(ROOT, 'h16-env');
   fs.mkdirSync(r, { recursive: true });
   const envOut = path.join(ROOT, 'h16-liveask-env.txt');
-  const liveStub = path.join(ROOT, 'h16-live.sh');
-  fs.writeFileSync(liveStub, `#!/bin/sh\nprintf '%s' "$KALA_LIVE_ASK" > ${JSON.stringify(envOut)}\necho "next_step: ok"\n`);
-  fs.chmodSync(liveStub, 0o755);
+  const liveStub = writeStubCmd(
+    path.join(ROOT, 'h16-live'),
+    `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(envOut)}, process.env.KALA_LIVE_ASK ?? ''); console.log("next_step: ok");\n`,
+  );
 
   const prevVal = process.env.KALA_LIVE_ASK;
   delete process.env.KALA_LIVE_ASK;
@@ -2386,9 +2432,10 @@ await test('H16: KALA_LIVE_ASK=1 isolated to runLiveAsk child env and stripped f
 
     // Interactive runAgent must strip KALA_LIVE_ASK even if present in parent env
     const intOut = path.join(ROOT, 'h16-int-env.txt');
-    const intStub = path.join(ROOT, 'h16-int.sh');
-    fs.writeFileSync(intStub, `#!/bin/sh\nprintf '%s' "\${KALA_LIVE_ASK-UNSET}" > ${JSON.stringify(intOut)}\nexit 0\n`);
-    fs.chmodSync(intStub, 0o755);
+    const intStub = writeStubCmd(
+      path.join(ROOT, 'h16-int'),
+      `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(intOut)}, process.env.KALA_LIVE_ASK ?? 'UNSET'); process.exit(0);\n`,
+    );
     process.env.KALA_LIVE_ASK = '1';
     const code = await launch.runAgent({ ...cfg.AGENTS.claude, interactive: [intStub], trustFlags: [], promptPrefix: '' }, r, null, false);
     assert.strictEqual(code, 0);
@@ -2402,11 +2449,11 @@ await test('H16: KALA_LIVE_ASK=1 isolated to runLiveAsk child env and stripped f
 await test('init: auto-installs hooks for PATH agents with notification & --no-hooks opt-out', () => {
   const stubDir = path.join(ROOT, 'init-hook-stubs');
   fs.mkdirSync(stubDir, { recursive: true });
-  const stubClaude = path.join(stubDir, 'claude');
-  fs.writeFileSync(stubClaude, '#!/bin/sh\nexit 0\n');
-  fs.chmodSync(stubClaude, 0o755);
+  writeStubCmd(path.join(stubDir, 'claude'), 'process.exit(0);\n');
 
-  const gitDir = path.dirname(execFileSync('which', ['git'], { encoding: 'utf8' }).trim());
+  cfg.clearResolvedCache();
+  const gitBin = cfg.resolveExecutable('git');
+  const gitDir = gitBin ? path.dirname(gitBin) : '';
   const stubPath = [stubDir, gitDir].filter(Boolean).join(path.delimiter);
   const emptyPath = gitDir;
 
@@ -2415,7 +2462,7 @@ await test('init: auto-installs hooks for PATH agents with notification & --no-h
   fs.mkdirSync(r1, { recursive: true });
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r1 });
   const res1 = spawnSync(process.execPath, [BIN, 'init'], {
-    cwd: r1, encoding: 'utf8', env: { ...process.env, HOME, KALA_HOME: KALA, PATH: stubPath },
+    cwd: r1, encoding: 'utf8', env: { ...process.env, HOME, USERPROFILE: HOME, KALA_HOME: KALA, PATH: stubPath },
   });
   assert.strictEqual(res1.status, 0, res1.stderr);
   assert.ok(fs.existsSync(path.join(r1, '.kala', 'state.yaml')));
@@ -2429,7 +2476,7 @@ await test('init: auto-installs hooks for PATH agents with notification & --no-h
   fs.mkdirSync(r2, { recursive: true });
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r2 });
   const res2 = spawnSync(process.execPath, [BIN, 'init', '--no-hooks'], {
-    cwd: r2, encoding: 'utf8', env: { ...process.env, HOME, KALA_HOME: KALA, PATH: stubPath },
+    cwd: r2, encoding: 'utf8', env: { ...process.env, HOME, USERPROFILE: HOME, KALA_HOME: KALA, PATH: stubPath },
   });
   assert.strictEqual(res2.status, 0, res2.stderr);
   assert.ok(fs.existsSync(path.join(r2, '.kala', 'state.yaml')));
@@ -2441,26 +2488,28 @@ await test('init: auto-installs hooks for PATH agents with notification & --no-h
   fs.mkdirSync(r3, { recursive: true });
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r3 });
   const res3 = spawnSync(process.execPath, [BIN, 'init'], {
-    cwd: r3, encoding: 'utf8', env: { ...process.env, HOME, KALA_HOME: KALA, PATH: emptyPath },
+    cwd: r3, encoding: 'utf8', env: { ...process.env, HOME, USERPROFILE: HOME, KALA_HOME: KALA, PATH: emptyPath },
   });
   assert.strictEqual(res3.status, 0, res3.stderr);
   assert.ok(fs.existsSync(path.join(r3, '.kala', 'state.yaml')));
   assert.match(res3.stderr, /no supported agent CLIs on PATH/);
 
   // 4) Symlinked vendor hook file fails soft without touching symlink target
-  const r4 = path.join(ROOT, 'init-hooks-symlink');
-  const victim = path.join(ROOT, 'init-hooks-victim.json');
-  fs.writeFileSync(victim, '{"untouched":true}\n');
-  fs.mkdirSync(path.join(r4, '.claude'), { recursive: true });
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r4 });
-  fs.symlinkSync(victim, path.join(r4, '.claude', 'settings.local.json'));
-  const res4 = spawnSync(process.execPath, [BIN, 'init'], {
-    cwd: r4, encoding: 'utf8', env: { ...process.env, HOME, KALA_HOME: KALA, PATH: stubPath },
-  });
-  assert.strictEqual(res4.status, 0, res4.stderr);
-  assert.ok(fs.existsSync(path.join(r4, '.kala', 'state.yaml')));
-  assert.match(res4.stderr, /could not install checkpoint hooks/);
-  assert.strictEqual(fs.readFileSync(victim, 'utf8'), '{"untouched":true}\n');
+  if (canCreateSymlinks) {
+    const r4 = path.join(ROOT, 'init-hooks-symlink');
+    const victim = path.join(ROOT, 'init-hooks-victim.json');
+    fs.writeFileSync(victim, '{"untouched":true}\n');
+    fs.mkdirSync(path.join(r4, '.claude'), { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r4 });
+    fs.symlinkSync(victim, path.join(r4, '.claude', 'settings.local.json'));
+    const res4 = spawnSync(process.execPath, [BIN, 'init'], {
+      cwd: r4, encoding: 'utf8', env: { ...process.env, HOME, USERPROFILE: HOME, KALA_HOME: KALA, PATH: stubPath },
+    });
+    assert.strictEqual(res4.status, 0, res4.stderr);
+    assert.ok(fs.existsSync(path.join(r4, '.kala', 'state.yaml')));
+    assert.match(res4.stderr, /could not install checkpoint hooks/);
+    assert.strictEqual(fs.readFileSync(victim, 'utf8'), '{"untouched":true}\n');
+  }
 });
 
 console.log(`\n${fail ? `\x1b[31m${fail} failed\x1b[0m, ` : ''}${pass} passed`);

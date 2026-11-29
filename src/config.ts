@@ -323,10 +323,13 @@ export function resolveSpawnTarget(resolvedPath: string, args: string[], platfor
   if (platform !== 'win32') return { file: resolvedPath, args };
   const p = path.win32;
   const ext = p.extname(resolvedPath).toLowerCase();
+  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
+    return { file: process.execPath, args: [resolvedPath, ...args] };
+  }
   if (ext !== '.cmd' && ext !== '.bat') return { file: resolvedPath, args };
   let text = '';
   try { text = fs.readFileSync(resolvedPath, 'utf8'); } catch { return { file: resolvedPath, args }; }
-  const m = text.match(/"%(?:~)?dp0%\\([^"]+\.js)"/i);
+  const m = text.match(/"%(?:~)?dp0%\\([^"]+\.(?:[cm]?js))"/i);
   if (!m) return { file: resolvedPath, args };
   const scriptPath = p.resolve(p.dirname(resolvedPath), m[1]);
   return { file: process.execPath, args: [scriptPath, ...args] };
@@ -340,11 +343,28 @@ export function claudeProjectDir(repoDir: string): string {
   return path.join(os.homedir(), '.claude', 'projects', escaped);
 }
 
+function sameRepoPath(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return fs.realpathSync.native(a) === fs.realpathSync.native(b);
+  } catch {
+    return false;
+  }
+}
+
 /** SEC-001 C2: list jsonl session files for a repo. When Claude's dash-escape
  *  collides (two distinct realpaths → same escaped name), prefer sessions
  *  whose own per-line `cwd` metadata matches `repoDir`. Returns newest-first. */
 export function claudeSessionFiles(repoDir: string): string[] {
-  const dir = claudeProjectDir(repoDir);
+  const candidates = [claudeProjectDir(repoDir)];
+  try {
+    const real = fs.realpathSync.native(repoDir);
+    const realDir = claudeProjectDir(real);
+    if (!candidates.includes(realDir)) candidates.push(realDir);
+  } catch { /* ignore */ }
+  const dir = candidates.find((d) => {
+    try { return fs.statSync(d).isDirectory(); } catch { return false; }
+  }) ?? candidates[0];
   try {
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'));
     const stamped = files.map((f) => ({ f, mtime: fs.statSync(path.join(dir, f)).mtimeMs }));
@@ -360,7 +380,7 @@ export function claudeSessionFiles(repoDir: string): string[] {
     };
     const matching = stamped.filter(({ f }) => {
       const cwd = cwdOf(path.join(dir, f));
-      return cwd === null || cwd === repoDir; // keep cwd-less or matching
+      return cwd === null || sameRepoPath(cwd, repoDir); // keep cwd-less or matching
     });
     const pool = matching.length ? matching : stamped;
     pool.sort((a, b) => b.mtime - a.mtime);
