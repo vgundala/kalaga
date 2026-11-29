@@ -6,7 +6,7 @@
 // capped, truncated with ….
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
-import { kalagaHome } from './config.ts';
+import { AGENT_ORDER, kalagaHome } from './config.ts';
 import type { HandoffState } from './state/state.ts';
 
 export const FIELD_MAX = {
@@ -84,8 +84,9 @@ export function handoffInject(s: HandoffState, rich = false, fromOwner?: string 
   } else {
     base = 'Kalaga session context. Read .kala/state.yaml in the project root before doing anything.';
   }
+  const limitPrefixRe = new RegExp(`^(?:${AGENT_ORDER.join('|')})\\s+limit\\s+hit:`, 'i');
   const avoidConstraints = st.negative_constraints.filter(
-    (c) => !/^(?:agy|cursor|grok|claude)\s+limit\s+hit:/i.test(c.trim()),
+    (c) => !limitPrefixRe.test(c.trim()),
   );
   const lines = [
     base,

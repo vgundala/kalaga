@@ -81,6 +81,19 @@ function claudeUsage(repoDir: string): { tokens: number; lastUsed: number | null
   return { tokens, lastUsed: fileMtime || null, sessionHint: newestFile };
 }
 
+export function repoPathVariants(repoDir: string): string[] {
+  const out = [repoDir];
+  try {
+    const real = fs.realpathSync.native(repoDir);
+    if (!out.includes(real)) out.push(real);
+  } catch { /* ignore */ }
+  if (process.platform === 'darwin' && repoDir.startsWith('/private/')) {
+    const stripped = repoDir.slice('/private'.length);
+    if (!out.includes(stripped)) out.push(stripped);
+  }
+  return out;
+}
+
 // ---------- grok: sqlite session id, then optional `grok usage <sid>` ----------
 export async function grokSessionHint(repoDir: string): Promise<{ sid: string | null; lastUsed: number | null }> {
   const dbPath = path.join(os.homedir(), '.grok', 'sessions', 'session_search.sqlite');
@@ -89,9 +102,11 @@ export async function grokSessionHint(repoDir: string): Promise<{ sid: string | 
     ignoreSqliteExperimentalWarning();
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(dbPath, { readOnly: true });
+    const variants = repoPathVariants(repoDir);
+    const placeholders = variants.map(() => '?').join(', ');
     const row = db.prepare(
-      "select session_id, updated_at from session_docs where cwd = ? order by updated_at desc limit 1"
-    ).get(repoDir) as { session_id?: unknown; updated_at?: unknown } | undefined;
+      `select session_id, updated_at from session_docs where cwd in (${placeholders}) order by updated_at desc limit 1`
+    ).get(...variants) as { session_id?: unknown; updated_at?: unknown } | undefined;
     db.close();
     if (!row?.session_id) return { sid: null, lastUsed: null };
     const mtime = normalizeEpochMs(row.updated_at) ?? Date.now();
@@ -207,7 +222,7 @@ function cursorUsage(repoDir: string): { tokens: number; lastUsed: number | null
         scanned++;
         let meta: { cwd?: string; updatedAtMs?: number; hasConversation?: boolean };
         try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch { continue; }
-        if (meta.cwd !== repoDir || !meta.hasConversation) continue;
+        if (!meta.cwd || !repoPathVariants(repoDir).includes(meta.cwd) || !meta.hasConversation) continue;
         const chatDir = path.join(od, chat);
         let dirMtime = 0;
         try { dirMtime = fs.statSync(chatDir).mtimeMs; } catch { dirMtime = meta.updatedAtMs ?? 0; }
@@ -251,7 +266,7 @@ export function resolveAgySession(
   } catch {
     return null;
   }
-  const raw = map[repoDir];
+  const raw = repoPathVariants(repoDir).map((k) => map[k]).find((v) => typeof v === 'string');
   if (typeof raw !== 'string' || !isValidSessionId(raw)) return null;
   const dbPath = agyConversationDbPath(raw, home);
   try {

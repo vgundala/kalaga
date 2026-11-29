@@ -11,10 +11,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
         node-version: ["22", "24", "26"]
     steps:
       - uses: actions/checkout@v4
@@ -22,10 +23,12 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - name: Run test suite
-        run: npm test
+        run: node tests/run.ts
       - name: Real-agent E2E (auto / no TTY)
+        if: runner.os != 'Windows'
         run: npm run test:e2e:auto
-      - name: Packaged install smoke
+      - name: Packaged install smoke (POSIX)
+        if: runner.os != 'Windows'
         run: |
           npm run build
           TARBALL=$(npm pack --pack-destination /tmp | tail -n 1)
@@ -33,3 +36,15 @@ jobs:
           /tmp/kala-ci-prefix/bin/kala --version
           KALA_HOME=/tmp/kala-ci-home /tmp/kala-ci-prefix/bin/kala status
           echo '{}' | /tmp/kala-ci-prefix/bin/kala _hook --agent claude --event PostToolUse
+      - name: Packaged install smoke (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node scripts/build-dist.mjs
+          $tarball = (npm pack --pack-destination $env:RUNNER_TEMP | Select-Object -Last 1).Trim()
+          $prefix = Join-Path $env:RUNNER_TEMP "kala-ci-prefix"
+          npm install -g --prefix $prefix (Join-Path $env:RUNNER_TEMP $tarball)
+          & "$prefix\kala.cmd" --version
+          $env:KALA_HOME = Join-Path $env:RUNNER_TEMP "kala-ci-home"
+          & "$prefix\kala.cmd" status
+          "{}" | & "$prefix\kala.cmd" _hook --agent claude --event PostToolUse

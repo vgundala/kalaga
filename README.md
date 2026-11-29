@@ -41,7 +41,7 @@ kala --help
 
 ### Windows (PowerShell)
 
-> **Platform scope:** Full CLI + project hooks (`kala hooks install`) support **Linux, macOS, and WSL** (`sh` hook commands). Native Windows (`cmd.exe`) project hooks are not yet supported; use WSL for hook integration.
+> **Platform scope:** Full CLI + project hooks (`kala hooks install`) run natively on **Linux, macOS, Windows (PowerShell / `cmd.exe`), and WSL**.
 
 ```powershell
 git clone https://github.com/vgundala/kalaga.git
@@ -206,6 +206,7 @@ GitHub Actions (`.github/workflows/test.yml`) runs `npm test`, `npm run test:e2e
 | [papers/kalaga-multi-cli-handoff.md](docs/papers/kalaga-multi-cli-handoff.md) | Design + competitive landscape |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to change the tree safely |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
+| [ROADMAP.md](ROADMAP.md) | Product roadmap (Horizons 1–3) |
 | [docs/specs/INDEX.md](docs/specs/INDEX.md) | Design specs |
 | [docs/](docs/) | Docs hub (public vs historical) |
 

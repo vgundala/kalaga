@@ -5,6 +5,7 @@
 | Doc | Role |
 |-----|------|
 | [`../README.md`](../README.md) | Overview, install, commands |
+| [`../ROADMAP.md`](../ROADMAP.md) | Product roadmap (Horizons 1–3) |
 | [`../SECURITY.md`](../SECURITY.md) | Trust model and residual risks |
 | [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | How to change the tree |
 | [`guides/what-is-kalaga.md`](guides/what-is-kalaga.md) | Multi-subscription user explainer |

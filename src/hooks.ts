@@ -165,10 +165,16 @@ export function parseHookAgentsArg(raw?: string): HookAgentKey[] {
 }
 
 function claudeCommand(kalaBin: string, event: 'PostToolUse' | 'Stop'): string {
+  if (process.platform === 'win32') {
+    return `"${process.execPath}" "${kalaBin}" _hook --agent claude --event ${event}`;
+  }
   return `${shellQuote(kalaBin)} _hook --agent claude --event ${event}`;
 }
 
 function cursorCommand(kalaBin: string, event: 'PostToolUse' | 'Stop'): string {
+  if (process.platform === 'win32') {
+    return `"${process.execPath}" "${kalaBin}" _hook --agent cursor --event ${event}`;
+  }
   return `${shellQuote(kalaBin)} _hook --agent cursor --event ${event}`;
 }
 
@@ -190,6 +196,9 @@ function grokHookHandler(kalaBin: string, event: 'PostToolUse' | 'Stop', cfg: Ho
 }
 
 function agyCommand(kalaBin: string, event: 'PostToolUse' | 'PreInvocation' | 'Stop'): string {
+  if (process.platform === 'win32') {
+    return `if exist "${kalaBin}" ("${process.execPath}" "${kalaBin}" _hook --agent agy --event ${event}) else (echo {})`;
+  }
   const q = shellQuote(kalaBin);
   return `[ -x ${q} ] && ${q} _hook --agent agy --event ${event} || printf '{}'`;
 }
