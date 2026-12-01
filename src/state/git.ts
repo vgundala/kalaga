@@ -21,6 +21,20 @@ export function resolveRepoDir(cwd: string = process.cwd()): string {
   }
 }
 
+/** `git check-ignore -q` exits 0 with empty stdout when a path is ignored.
+ *  The shared `git()` helper treats empty stdout as null, so it cannot
+ *  answer this question. */
+function pathIsCheckIgnored(repoDir: string, rel: string): boolean {
+  try {
+    execFileSync('git', ['-C', repoDir, 'check-ignore', '-q', rel], {
+      stdio: 'ignore', timeout: 2000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function git(repoDir: string, args: string[]): string | null {
   try {
     // Trailing newlines only. Leading spaces are porcelain status columns
@@ -68,6 +82,36 @@ export function modifiedFiles(repoDir: string): string[] {
   const raw = git(repoDir, ['status', '--porcelain=v1', '-z']);
   if (!raw) return [];
   return parsePorcelainZ(raw);
+}
+
+/** Make sure `patterns` are gitignored. Creates `.gitignore` when absent
+ *  (pre-`git init` it is absorbed into the repo later), appends missing
+ *  entries otherwise. Never touches a symlinked `.gitignore`. Returns
+ *  'created' | 'appended' | 'ok' | 'none' (none = could not update). */
+export function ensureGitignored(repoDir: string, patterns: string[]): 'created' | 'appended' | 'ok' | 'none' {
+  const giPath = path.join(repoDir, '.gitignore');
+  let existing = '';
+  try {
+    const st = fs.lstatSync(giPath);
+    if (st.isSymbolicLink() || !st.isFile()) return 'none';
+    existing = fs.readFileSync(giPath, 'utf8');
+  } catch { /* no .gitignore yet */ }
+  const have = new Set(existing.split('\n').map((l) => l.trim()).filter(Boolean));
+  const isRepo = git(repoDir, ['rev-parse', '--is-inside-work-tree']) === 'true';
+  const missing = patterns.filter((p) => {
+    if (have.has(p)) return false;
+    if (isRepo && pathIsCheckIgnored(repoDir, p)) return false;
+    return true;
+  });
+  if (!missing.length) return 'ok';
+  const header = existing ? '' : '# kalaga: machine-local state + checkpoint hooks\n';
+  const sep = existing && !existing.endsWith('\n') ? '\n' : (existing ? '' : '');
+  try {
+    fs.writeFileSync(giPath, header + existing + sep + missing.join('\n') + '\n', { mode: 0o644 });
+    return existing ? 'appended' : 'created';
+  } catch {
+    return 'none';
+  }
 }
 
 /** A one-line "where things stand" derived from git, used to seed the state

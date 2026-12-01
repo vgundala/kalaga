@@ -95,10 +95,17 @@ pick_agents() {
 }
 
 seed_rich_state() {
-  kala state goal "QA E2E regression: multi-CLI handoff verification ($STAMP)"
-  kala state next "confirm handoff continuity on next agent"
-  kala state done "seeded handoff state for regression"
-  kala state note "system test seed note — long enough that notes alone do not force thin-state"
+  # OPS-006: public `kala state` is gone. Seed the handoff file directly.
+  node --experimental-strip-types --input-type=module -e "
+    import { loadState, saveState, blankState } from '${REPO_ROOT}/src/state/state.ts';
+    const repo = process.cwd();
+    const s = loadState(repo) ?? blankState(repo, 'main');
+    s.goal = 'QA E2E regression: multi-CLI handoff verification (${STAMP})';
+    s.next_step = 'confirm handoff continuity on next agent';
+    s.done = ['seeded handoff state for regression'];
+    s.notes = 'system test seed note — long enough that notes alone do not force thin-state';
+    saveState(repo, s);
+  "
 }
 
 seed_thin_state() {
@@ -160,11 +167,15 @@ else
   record "S-02" "Fail" "seed commands failed"
 fi
 
-# ---------- S-03 agents ----------
-if agents_out="$(kala agents 2>&1)"; then
-  record "S-03" "Pass" "agents: $agents_out"
+# ---------- S-03 roster (status lists agents; kala agents was removed) ----------
+if agents_out="$(kala status 2>&1)"; then
+  if [[ "$agents_out" == *"agy"* || "$agents_out" == *"claude"* || "$agents_out" == *"cursor"* || "$agents_out" == *"grok"* || "$agents_out" == *"codex"* ]]; then
+    record "S-03" "Pass" "roster via status"
+  else
+    record "S-03" "Fail" "status missing agent roster"
+  fi
 else
-  record "S-03" "Fail" "kala agents failed"
+  record "S-03" "Fail" "kala status failed"
 fi
 
 # ---------- S-04 status ----------
@@ -178,15 +189,15 @@ else
   record "S-04" "Fail" "kala status failed"
 fi
 
-# ---------- S-05 why ----------
-if why_out="$(kala why 2>&1)"; then
-  if [[ "$why_out" == *"rank"* || "$why_out" == *"["* ]]; then
-    record "S-05" "Pass" "why ranked takers"
-  else
-    record "S-05" "Fail" "unexpected why output"
-  fi
+# ---------- S-05 removed commands stay gone (OPS-006) ----------
+set +e
+kala agents >/dev/null 2>&1; agents_ec=$?
+kala why >/dev/null 2>&1; why_ec=$?
+set -e
+if [[ "$agents_ec" -eq 2 && "$why_ec" -eq 2 ]]; then
+  record "S-05" "Pass" "kala agents and kala why exit 2"
 else
-  record "S-05" "Fail" "kala why failed"
+  record "S-05" "Fail" "expected exit 2 (agents=$agents_ec why=$why_ec)"
 fi
 
 # ---------- S-10 help ----------
@@ -277,22 +288,16 @@ else
   record "R-03" "Fail" "CI workflow missing"
 fi
 
-# ---------- F-15 strict-state refuse (no agent launch) ----------
+# ---------- F-15 unknown --strict-state does not launch (OPS-006) ----------
 seed_thin_state >/dev/null 2>&1
 set +e
 strict_out="$(kala switch cursor --strict-state 2>&1)"; ec=$?
 set -e
-if [[ "$strict_out" == *"refusing to switch"* || "$strict_out" == *"--strict-state"* ]]; then
-  # owner must not flip to cursor on refuse
-  owner="$(yaml_field .kala/state.yaml owner)"
-  if [[ "$owner" != "cursor" ]]; then
-    record "F-15" "Pass" "strict-state refused; owner='$owner'"
-  else
-    record "F-15" "Fail" "refused message but owner became cursor"
-  fi
+owner="$(yaml_field .kala/state.yaml owner)"
+if [[ "$ec" -eq 2 && "$owner" != "cursor" ]]; then
+  record "F-15" "Pass" "--strict-state exit 2; owner='$owner'"
 else
-  # If live-ask ran then refused — still ok if message present after
-  record "F-15" "Fail" "expected refuse: $strict_out"
+  record "F-15" "Fail" "expected exit 2 without switching (ec=$ec owner='$owner'): $strict_out"
 fi
 
 # Restore rich seed for interactive chain

@@ -72,3 +72,9 @@ This spec hardens the live-ask seam so hooks stay primary, headless children can
 - `npm test` passes with zero failures (including all `H12`–`H17` tests).
 - `npm run test:e2e:auto` passes end-to-end.
 - `<repo>/dist` is clean with no untracked build drift.
+
+---
+
+## 5. Amendment (OPS-006)
+
+Public `kala state` and `--strict-state` (FEAT-003 v1 H5 / H9) are **removed** from the certified CLI surface by [OPS-006](OPS-006-cli-surface-prune.v1.md). Thin-state paths warn only. Semantic fields are written by hooks, live-ask, external absorb (FEAT-009), and agent file edits — not by a Kalaga goal-authoring command.

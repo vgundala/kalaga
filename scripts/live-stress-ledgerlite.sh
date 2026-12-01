@@ -154,7 +154,7 @@ snapshot() {
   [[ -f .kala/.hook-state.json ]] && cp .kala/.hook-state.json "$dir/hook-state.json" || echo "(missing)" > "$dir/hook-state.json"
   [[ -f .kala/hook-errors.log ]] && cp .kala/hook-errors.log "$dir/hook-errors.log" || echo "(none)" > "$dir/hook-errors.log"
   node "$KALA_BIN" status >"$dir/kala-status.txt" 2>&1 || true
-  node "$KALA_BIN" why >"$dir/kala-why.txt" 2>&1 || true
+  echo "removed in 0.9.0; roster and headroom are in kala status" >"$dir/kala-why.txt"
   node "$KALA_BIN" trust >"$dir/kala-trust.txt" 2>&1 || true
   node "$KALA_BIN" hooks status >"$dir/kala-hooks-status.txt" 2>&1 || true
   git status --short >"$dir/git-status.txt" 2>&1 || true
@@ -241,13 +241,22 @@ PY
 
 # ---------------- SEED ONCE + INSTALL FEAT-004 HOOKS ----------------
 node "$KALA_BIN" init
-node "$KALA_BIN" state goal "Build LedgerLite per SPEC.md across 4 milestones (SQLite double-entry ledger, invoicing + CSV, CLI + HTTP API, integration test suite)"
-node "$KALA_BIN" state next "Complete ONLY Milestone 1 in SPEC.md: create package.json, src/db.js, and src/ledger.js; sanity-check with node -e; update .kala/state.yaml (done + next_step -> Milestone 2) and stop."
-node "$KALA_BIN" state done "Committed SPEC.md with 4-milestone contract"
-# Deliberately include quotes, colons, single quotes, and backticks to stress YAML round-tripping across 4 switches:
-node "$KALA_BIN" state note "Read SPEC.md first. Integer cents only (no floats); quotes test: \"debit\" == \"credit\", 'single', key: value, \`node:sqlite\`. Complete ONLY the current milestone in next_step, update .kala/state.yaml, and stop."
-node "$KALA_BIN" state neg "Do not add any npm dependencies; use Node >= 24 built-ins only"
-node "$KALA_BIN" state neg "Do not implement future milestones early; stop after updating .kala/state.yaml for the next agent"
+# OPS-006: public `kala state` is gone. Seed .kala/state.yaml directly.
+# Quotes, colons, single quotes, and backticks stay in notes to stress YAML round-tripping.
+node --experimental-strip-types --input-type=module <<EOF
+import { loadState, saveState, blankState } from '${KALA_REPO}/src/state/state.ts';
+const repo = process.cwd();
+const s = loadState(repo) ?? blankState(repo, 'main');
+s.goal = 'Build LedgerLite per SPEC.md across 4 milestones (SQLite double-entry ledger, invoicing + CSV, CLI + HTTP API, integration test suite)';
+s.next_step = 'Complete ONLY Milestone 1 in SPEC.md: create package.json, src/db.js, and src/ledger.js; sanity-check with node -e; update .kala/state.yaml (done + next_step -> Milestone 2) and stop.';
+s.done = ['Committed SPEC.md with 4-milestone contract'];
+s.notes = 'Read SPEC.md first. Integer cents only (no floats); quotes test: "debit" == "credit", \\'single\\', key: value, \`node:sqlite\`. Complete ONLY the current milestone in next_step, update .kala/state.yaml, and stop.';
+s.negative_constraints = [
+  'Do not add any npm dependencies; use Node >= 24 built-ins only',
+  'Do not implement future milestones early; stop after updating .kala/state.yaml for the next agent',
+];
+saveState(repo, s);
+EOF
 
 node "$KALA_BIN" hooks install
 HOOKS_STATUS_INIT="$(node "$KALA_BIN" hooks status)"

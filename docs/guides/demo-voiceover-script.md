@@ -51,6 +51,6 @@ in a `120x40` (or larger) terminal.
   > "Now we hand Milestone 4 back to Grok. Grok reads modules authored by both Antigravity and Cursor, writes 509 lines of adversarial double-entry, CSV, CLI, and HTTP tests plus the README, gets seven out of seven green on the first run, and marks `state.yaml` `COMPLETED`."
 
 ### Chapter 6 — `kala switch agy` Finale (2:00 - 2:18)
-- **On screen:** Full circle back to `agy`; `agy` respects `negative_constraints`, runs `npm test` (`7/7` in `1.0s`), exits cleanly; terminal prints `kala status` and `kala why` (`grok 182k/250k`, `cursor 7.5k/250k`, `agy owns handoff`).
+- **On screen:** Full circle back to `agy`; `agy` respects `negative_constraints`, runs `npm test` (`7/7` in `1.0s`), exits cleanly; terminal prints `kala status` (`grok 182k/250k`, `cursor 7.5k/250k`, `agy owns handoff`).
 - **Voiceover:**
   > "One final `kala switch agy` brings us full circle to where we began. Antigravity sees the mission is complete, honors every guardrail, runs the full test suite in one second, and signs off clean. Down in the ledger, Kalaga tracks real token headroom across every tool. Seventeen hundred lines of working software, built across three rival CLIs and six live switches, as one continuous flow. Switch agents whenever you choose, and ship without losing your stride."

@@ -5,6 +5,7 @@
 //   (b) live-ask    — at a chosen seam, spend a little of the LIVE agent's
 //       remaining budget (print mode) to get a proper summary before it dies.
 // This module handles (a): pattern-match on streamed output + exit code.
+import { AGENT_ORDER } from './config.ts';
 import type { AgentConfig } from './config.ts';
 
 export interface LimitHit {
@@ -45,7 +46,7 @@ function matchWindow(line: string, pat: string): string {
 }
 
 const ECHOED_KALAGA_LINE = /^\s*(?:Kalaga (?:handoff from|session context)|Avoid:|Maintain \.kala\/state\.yaml)/i;
-const PRIOR_LIMIT_NOTE = /\b(?:agy|cursor|grok|claude)\s+limit\s+hit:/i;
+const PRIOR_LIMIT_NOTE = new RegExp(`\\b(?:${AGENT_ORDER.join('|')})\\s+limit\\s+hit:`, 'i');
 
 /** Scan a chunk of output; return the first LimitHit found, else null.
  *  The stored line is a ≤200 character window around the match. A clean

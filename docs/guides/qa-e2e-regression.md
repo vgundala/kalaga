@@ -27,7 +27,7 @@ Same seed strings, same step order, same pass/fail rules every run.
 
 | Mode | Command | Covers |
 |------|---------|--------|
-| Auto | `npm run test:e2e:auto` | S-01–S-15, R-01–R-03, F-15 (strict-state refuse). F-chain marked Blocked. |
+| Auto | `npm run test:e2e:auto` | S-01–S-14, R-01–R-03. F-chain marked Blocked. |
 | Full | `npm run test:e2e` | Auto **plus** PTY-driven `kala run` / `kala switch` / resume / trust against real agents |
 
 Release acceptance: **full** mode with zero Fail (Blocked only with disposition).

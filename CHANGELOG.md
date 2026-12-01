@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.9.0 — 2026-12-01
+
+Codex as a fifth CLI, one handoff file when another session-state convention is already in the repo, automatic `.gitignore` entries, a smaller public CLI, and vendor logic moved behind adapters.
+
+### Codex (FEAT-005)
+
+- First-class `codex` agent: interactive launch, `codex resume <id>`, read-only live-ask (`codex exec --sandbox read-only`), fresh-token ledger from `~/.codex` sqlite and rollout JSONL, limit-signature trapping, and `.codex/hooks.json` checkpoint hooks.
+
+### External state (FEAT-009)
+
+- Repo-only scan of `CLAUDE.md`, `AGENTS.md`, and the other instruction files for a coexisting session-state file (plus a `.session_state.yaml` fallback).
+- Fresher `goal`, `next_step`, `notes`, `done`, and `negative_constraints` are absorbed into `.kala/state.yaml` at init, after an agent exits, and on `kala switch`. A cold `kala run` does not wait on that read before spawn.
+- The next CLI is told `.kala/state.yaml` is the file to maintain.
+
+### Auto `.gitignore` (FEAT-010)
+
+- `kala init` and `kala hooks install` create or append `.gitignore` entries for `.kala/` and machine-local hook files.
+- A path already ignored by a broader rule is left alone. A symlinked `.gitignore` is not rewritten.
+
+### CLI prune (OPS-006)
+
+- Removed public `kala state`, `kala why`, `kala agents`, and `--strict-state`.
+- Kalaga does not author the project goal. Standing orders tell the coding CLI to keep `.kala/state.yaml` current from the work it just did.
+
+### Vendor adapters (ARCH-002)
+
+- Each CLI's usage, session freshness, last-session text, resume argv, and live-ask argv live in `src/adapters/<agent>.ts`.
+- Stop-nudge rules and nudge JSON live in `src/adapters/<agent>-hook.ts`, so `kala _hook` still does not load the ledger.
+- `installHooks` / `uninstallHooks` dispatch through a per-agent table. The JSON merge bodies remain in `src/hooks.ts`.
+
 ## 0.8.2 — 2026-11-29
 
 Native Windows + macOS cross-platform parity, dynamic agent allowlist, 3-OS CI matrix, and `ROADMAP.md` (serial role-based multi-CLI orchestration & dual-control workflows).

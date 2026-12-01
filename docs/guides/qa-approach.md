@@ -64,9 +64,9 @@ kala state note "system test seed"
 |----|-----------|-----------------|
 | S-01 | `kala init` | `.kala/state.yaml` created; exit 0 |
 | S-02 | Execute seed commands in §4 | Fields updated; `kala state` / `kala status` reflect them |
-| S-03 | `kala agents` | Lists known keys; installed agents detectable |
+| S-03 | `kala status` (installed agents) | Installed agent CLIs detectable with headroom |
 | S-04 | `kala status` | Per-agent headroom; handoff summary; exact/est. labeled honestly |
-| S-05 | `kala why` | Ranked taker list; exit 0 |
+| S-05 | `kala status` (taker ranking) | `*`-marked recommendation visible in the picker context |
 
 ### 5.2 Command surface (non-interactive errors)
 
@@ -99,7 +99,6 @@ Execute when ≥2 agents are available. Preferred order: **claude → cursor →
 | F-12 | `kala status` / `kala state` after handoff | `owner` = B; `goal` / `done` / `next_step` consistent with work |
 | F-13 | Hand off or switch to agent C (third CLI if installed) | C launches; continuity holds |
 | F-14 | Live-ask at limit or switch (observe stderr) | Merge or soft-fail (“nothing usable”); handoff still proceeds |
-| F-15 | `kala switch <X> --strict-state` with intentionally thin state | Refuse switch; X not launched |
 
 ### 5.5 Resume and recover
 

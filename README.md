@@ -2,7 +2,7 @@
 
 **Local handoff across AI coding CLIs.** Use all your subscriptions efficiently.
 
-Kalaga (`kala`) sits in front of the agent tools you already use—Antigravity (`agy`), Cursor Agent, Grok, and Claude Code. When one hits a usage or session limit, it refreshes a shared project handoff file and lets you continue on another installed agent with a single keypress.
+Kalaga (`kala`) sits in front of the agent tools you already use—Antigravity (`agy`), Cursor Agent, Grok, Claude Code, and OpenAI Codex (`codex`). When one hits a usage or session limit, it refreshes a shared project handoff file and lets you continue on another installed agent with a single keypress.
 
 *Kalaga* (Telugu): a mix / blending — capacity across CLIs without replacing them. The shell command is `kala`.
 
@@ -18,7 +18,7 @@ Kalaga is the handoff layer that came out of that. Switching tools by hand means
 |---|---|
 | **License** | MIT |
 | **Runtime** | Node.js ≥ 22.18 (LTS 22 / 24 / 26) |
-| **Agents** | Antigravity (`agy`) · Cursor (`cursor-agent`) · Grok · Claude Code |
+| **Agents** | Antigravity (`agy`) · Cursor (`cursor-agent`) · Grok · Claude Code · OpenAI Codex (`codex`) |
 | **Install** | Source symlink / `node bin/kala`, or `npm install` from a packed tarball |
 
 ## Requirements
@@ -70,7 +70,7 @@ kala status      # or: node bin/kala status
 cd your-project
 kala init
 kala status
-kala run claude          # or: agy | cursor | grok
+kala run claude          # or: agy | cursor | grok | codex
 # On a limit hit → pick the next agent from the menu
 # After that vendor’s window resets:
 kala resume claude
@@ -80,27 +80,36 @@ kala resume claude
 
 ```text
 kala                               Pick an installed agent and start
-kala init [--force] [--no-hooks]   Create .kala/state.yaml and install checkpoint hooks
-kala status                        Headroom + handoff summary
+kala init [--force] [--no-hooks]   Create .kala/state.yaml + install checkpoint hooks
+                                   + create/append .gitignore (.kala/, hook files)
+kala status                        Headroom per agent + handoff state
 kala run <agent>                   Interactive session; post-exit handoff
 kala recover                       Trap after a limit when the agent was launched outside kala
 kala switch <agent>                Hand off now
 kala resume [agent]                Reopen a captured session by id (default: owner)
-kala why [deadAgent]               Dry-run taker ranking
-kala state                         Print the handoff state as JSON
-kala state goal|next|note|neg|done [text]
-                                   Set that field, or print it when text is omitted
-kala hooks install [--agents claude,agy,cursor,grok]
+kala trust [status|revoke <path>|revoke --all]
+                                   Manage Kalaga path trust grants
+kala hooks install [--agents claude,agy,cursor,grok,codex]
                                    Install/merge checkpoint hooks in this repo
 kala hooks status                  Show installed hooks + last checkpoint age
 kala hooks uninstall               Remove Kalaga hooks (keep user hooks)
-kala trust [status|revoke <path>|revoke --all]
-                                   Manage Kalaga path trust grants
-kala agents                        List known agent keys
 kala --version                     Print the version (-v works too)
 ```
 
-`--assume-limit`, `--strict-state`, `--force`, and `--no-hooks` may appear before or after the command. `--strict-state` makes `kala switch` refuse while the handoff file is too thin to continue. `--force` lets `kala init` replace an existing `.kala/state.yaml`, and `--no-hooks` skips automatic checkpoint hook setup during `kala init`.
+`--assume-limit`, `--force`, and `--no-hooks` may appear before or after the command. `--force` lets `kala init` replace an existing `.kala/state.yaml`, and `--no-hooks` skips automatic checkpoint hook setup during `kala init`. Unknown flags exit with status 2.
+
+### CLI surface — deliberately small
+
+Kalaga is an orchestrator / extractor: it launches CLIs and keeps `.kala/state.yaml` current via hooks, live-ask, and external-state absorb. It does not author your project goal — that belongs to the coding CLI you choose.
+
+| Kept | Role |
+|------|------|
+| `kala` / `run` / `switch` / `resume` | The launch and handoff verbs (`resume` reopens a captured session id) |
+| `init` / `status` | Bootstrap + headroom / handoff summary |
+| `recover` | Trap after a limit hit when the agent ran outside kala |
+| `hooks` / `trust` | Checkpoint hooks and path-trust grants |
+
+Removed as redundant or product-misaligned: `kala why`, `kala agents`, `kala state`, `--strict-state`. If a new command doesn't replace something `status` or the picker already answers — or starts authoring project goals through Kalaga — it shouldn't exist.
 
 ### Post-exit behavior
 
@@ -119,7 +128,7 @@ a limit assumption nobody saw.
 
 ## Handoff protocol
 
-`.kala/state.yaml` is the contract between agents. Kalaga instructs every launched agent to keep it current before stopping.
+`.kala/state.yaml` is the contract between agents. Kalaga extracts progress into it (hooks during a session, live-ask at handoff seams, absorb from any coexisting repo session-state file) and instructs every launched agent to keep it current from the work they just did.
 
 | Field | Purpose |
 |-------|---------|
@@ -135,13 +144,13 @@ a limit assumption nobody saw.
 
 **Live-ask:** `kala switch` may ask the previous agent for a YAML update when Kalaga still has a fresh session id for that agent (headless, 30 second timeout). The call resumes that session and passes the vendor trust flag when this directory already has a Kalaga grant. A limit exit does not ask the agent that just ran out. If the ask fails, the existing state stays.
 
-**Continuous checkpointing (`kala init` / `kala hooks`):** `kala init` automatically installs non-destructive lifecycle hooks for the supported agents found on your `PATH` — Claude Code (`.claude/settings.local.json`), Antigravity (`.agents/hooks.json`), Cursor (`.cursor/hooks.json`), and/or Grok (`.grok/hooks/kalaga-checkpoint.json`) — and notifies you on stderr (pass `kala init --no-hooks` to skip, or run `kala hooks install [--agents claude,agy,cursor,grok]` separately). While you work, Kalaga tracks edits and checkpoint age in `.kala/.hook-state.json` (deduplicating cross-vendor calls) and nudges the active agent to refresh `.kala/state.yaml` when stale. Grok requires project folder trust (`/hooks-trust`) before executing repo hooks. Use `kala hooks status` to inspect installed hooks and checkpoint age, and `kala hooks uninstall` at any time to remove only Kalaga entries cleanly.
+**Continuous checkpointing (`kala init` / `kala hooks`):** `kala init` automatically installs non-destructive lifecycle hooks for the supported agents found on your `PATH` — Claude Code (`.claude/settings.local.json`), Antigravity (`.agents/hooks.json`), Cursor (`.cursor/hooks.json`), Grok (`.grok/hooks/kalaga-checkpoint.json`), and/or Codex (`.codex/hooks.json`) — and notifies you on stderr (pass `kala init --no-hooks` to skip, or run `kala hooks install [--agents claude,agy,cursor,grok,codex]` separately). While you work, Kalaga tracks edits and checkpoint age in `.kala/.hook-state.json` (deduplicating cross-vendor calls) and nudges the active agent to refresh `.kala/state.yaml` when stale. Grok requires project folder trust (`/hooks-trust`) before executing repo hooks. Use `kala hooks status` to inspect installed hooks and checkpoint age, and `kala hooks uninstall` at any time to remove only Kalaga entries cleanly.
 
-**Same-agent continuity:** `kala resume` reopens a captured session id when the vendor supports it. The conversation already has context, so Kalaga does not inject a handoff prompt. Session ids are discovered from each vendor’s local store when a stable signature exists (Claude jsonl, Cursor chat meta, Grok sqlite, Antigravity `~/.gemini/antigravity-cli`).
+**Same-agent continuity:** `kala resume` reopens a captured session id when the vendor supports it. The conversation already has context, so Kalaga does not inject a handoff prompt. Session ids are discovered from each vendor’s local store when a stable signature exists (Claude jsonl, Cursor chat meta, Grok sqlite, Codex sqlite/rollout jsonl, Antigravity `~/.gemini/antigravity-cli`).
 
-**Headroom:** `kala status` labels Claude and Grok `[logged]` (usage recorded in the local store for the current repo only; Claude counts turns from the last 5 hours — not account-wide or web/mobile usage). Cursor is `[est.]`. agy shows no token spend (no public usage API); its conversation id is still captured for resume and live-ask when present. These are not the vendor’s remaining balance.
+**Headroom:** `kala status` labels Claude, Grok, and Codex `[logged]` (usage recorded in the local store for the current repo only; Claude, Grok, and Codex count fresh non-cached tokens from the last 5 hours — not account-wide or web/mobile usage). Cursor is `[est.]`. agy shows no token spend (no public usage API); its conversation id is still captured for resume and live-ask when present. These are not the vendor’s remaining balance.
 
-Add `.kala/` to `.gitignore`. Never store secrets in handoff state.
+`kala init` and `kala hooks install` auto-create or append `.gitignore` entries for `.kala/` and machine-local hook configs. Never store secrets in handoff state.
 
 ## Known vendor seams
 

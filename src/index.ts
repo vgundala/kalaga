@@ -4,13 +4,11 @@
 // Commands:
 //   kala                      pick an installed agent and start
 //   kala status               per-agent headroom + handoff state summary
-//   kala why                  show the taker ranking the picker would show
 //   kala run <agent>          launch the agent (full TTY); on exit, classify
 //                             and maybe hand off
 //   kala recover              back at the shell after a limit hit
 //   kala switch <agent>       hand off to <agent> now
 //   kala resume [agent]       reopen a captured session
-//   kala state [field [text]] edit the handoff state, or print a field
 //   kala init [--force]       create .kala/state.yaml from git facts
 //   kala --version            print the package version
 //
@@ -23,16 +21,16 @@ import { fileURLToPath } from 'node:url';
 import { agentFor, isInstalled, resolveExecutable, stateFile } from './config.ts';
 import type { AgentConfig } from './config.ts';
 import { readLedger } from './ledger.ts';
-import { loadState, mergeState, blankState, saveState, captureSession, isThinState } from './state/state.ts';
+import { loadState, mergeState, blankState, saveState, captureSession, isThinState, externalStateFiles, externalStateNotice, mergeExternalState } from './state/state.ts';
 import type { HandoffState } from './state/state.ts';
-import { currentBranch, modifiedFiles, gitSummary, resolveRepoDir } from './state/git.ts';
+import { currentBranch, modifiedFiles, gitSummary, resolveRepoDir, ensureGitignored } from './state/git.ts';
 import { rankTakers, isFresh } from './router.ts';
 import { pick } from './picker.ts';
 import { runAgent, lastSessionText, normalizeSessionId, resumeAgent, sessionFresh } from './launch.ts';
 import { sessionHintFor } from './ledger.ts';
 import { scanChunk, classifyExit } from './trap.ts';
 import { hasTrustGrant, promptTrustGrant, trustStatus, revokeTrust } from './trust.ts';
-import { handoffInject, nextStepHint, injectRichPrompt, STANDING_ORDERS, FIELD_MAX, sanitizeHandoffField } from './prompt.ts';
+import { handoffInject, nextStepHint, injectRichPrompt, STANDING_ORDERS, externalStateInjectLine, sanitizeHandoffField } from './prompt.ts';
 import { liveAskAndMerge, shouldSkipLiveAsk } from './liveask.ts';
 import { readSingleKeyOrLine } from './util/ttyask.ts';
 import { parseCliArgs } from './util/cliargs.ts';
@@ -84,18 +82,6 @@ async function printStatus(): Promise<void> {
   }
 }
 
-async function printWhy(dead: string | null): Promise<void> {
-  const ledger = await readLedger(repoDir);
-  const state = loadState(repoDir);
-  const recs = rankTakers(ledger, dead, state?.owner ?? null);
-  console.log(`kalaga would rank takers (dead=${dead ?? 'none'}):`);
-  recs.forEach((r, i) => {
-    const u = ledger.find((x) => x.agent === r.agent)!;
-    const caveat = r.agent === 'claude' ? ' · Claude folder trust is Claude\'s, not Kalaga\'s' : '';
-    console.log(`  ${i === 0 ? '*' : ' '} [${i + 1}] ${r.agent.padEnd(8)} ${fmt(u.remaining).padStart(7)} left · ${r.reason}${caveat}`);
-  });
-}
-
 /** Persist the agent's current session id (if discoverable) into state.
  *  Never invents ids; best-effort, never fatal. */
 async function captureFor(agentKey: string): Promise<void> {
@@ -108,7 +94,21 @@ async function captureFor(agentKey: string): Promise<void> {
   } catch { /* capture is best-effort */ }
 }
 
-/** Refresh the warm state from git facts + the agent's own session tail. */
+/** Best-effort absorb of repo-root external state into `.kala/state.yaml`.
+ *  FEAT-009: call only at init / post-exit / handoff seams — never on the
+ *  critical path that delays the first `runAgent` spawn. */
+function absorbExternalState(): void {
+  try {
+    const external = mergeExternalState(repoDir);
+    if (external) {
+      mergeState(repoDir, external.patch, 'tailer');
+      console.error(`  kalaga: absorbed external state from ${external.files.join(', ')} into .kala/state.yaml`);
+    }
+  } catch { /* fail-soft */ }
+}
+
+/** Refresh the warm state from git facts + the agent's own session tail.
+ *  When `deadKey` is set (post-exit), also absorb external state (FEAT-009). */
 async function refreshState(deadKey: string | null): Promise<HandoffState> {
   let text = '';
   let hit: ReturnType<typeof scanChunk> = null;
@@ -117,6 +117,7 @@ async function refreshState(deadKey: string | null): Promise<HandoffState> {
     text = await lastSessionText(cfg, repoDir);
     hit = scanChunk(text.slice(-4000), cfg, null);
     if (hit) console.error(`  kalaga: limit hit — ${deadKey} (matched "${hit.matched}")`);
+    absorbExternalState();
   }
   const cur = loadState(repoDir) ?? blankState(repoDir, currentBranch(repoDir));
   const limitNote = hit && deadKey ? `${deadKey} limit hit: ${hit.line}`.slice(0, 200) : null;
@@ -162,14 +163,14 @@ async function offerHandoff(deadKey: string | null): Promise<LaunchResult | null
   }
   const next = agentFor(choice.agent);
   if (choice.agent !== deadKey && choice.agent !== state.owner && isThinState(state)) {
-    console.error('kalaga: handoff state looks thin — taker may drift. Run live-ask, or: kala state …');
+    console.error('kalaga: handoff state looks thin — taker may drift. Tell the current CLI to update .kala/state.yaml, or rely on live-ask/hooks.');
   }
   const fromOwner = state.owner ?? deadKey ?? null;
   console.error(`kalaga: writing handoff state…`);
   const st = mergeState(repoDir, { owner: next.key, ...activeStatusPatch(state) }, 'tailer');
   const trust = await resolveTrust(next);
   console.error(`kalaga → launching ${next.key} now`);
-  const exitCode = await runAgent(next, repoDir, handoffInject(st, injectRichPrompt(), fromOwner), trust);
+  const exitCode = await runAgent(next, repoDir, handoffInject(st, injectRichPrompt(), fromOwner, externalStateFiles(repoDir)), trust);
   return { agent: next.key, exitCode };
 }
 
@@ -246,7 +247,7 @@ async function afterExit(agentKey: string, exitCode: number, hop = 0): Promise<v
   if (choice.stay) { console.error('kalaga: staying put — nothing launched.'); return; }
   const next = agentFor(choice.agent);
   if (choice.agent !== st.owner && isThinState(st)) {
-    console.error('kalaga: handoff state looks thin — taker may drift. Run live-ask, or: kala state …');
+    console.error('kalaga: handoff state looks thin — taker may drift. Tell the current CLI to update .kala/state.yaml, or rely on live-ask/hooks.');
   }
   const fromOwner = st.owner;
   console.error(`kalaga: writing handoff state…`);
@@ -254,7 +255,7 @@ async function afterExit(agentKey: string, exitCode: number, hop = 0): Promise<v
   console.error(`  ${nextStepHint(st2)}`);
   const trust = await resolveTrust(next);
   console.error(`kalaga → launching ${next.key} now`);
-  const code = await runAgent(next, repoDir, handoffInject(st2, injectRichPrompt(), fromOwner), trust);
+  const code = await runAgent(next, repoDir, handoffInject(st2, injectRichPrompt(), fromOwner, externalStateFiles(repoDir)), trust);
   await afterExit(next.key, code, hop + 1);
 }
 
@@ -264,12 +265,12 @@ async function doStart(): Promise<void> {
   const existing = loadState(repoDir);
   const installed = ledger.filter((u) => u.installed);
   if (!installed.length) {
-    console.error('kalaga: no agent CLIs found on this machine (looked for agy, cursor-agent, grok, claude on PATH)');
+    console.error('kalaga: no agent CLIs found on this machine (looked for agy, cursor-agent, grok, claude, codex on PATH)');
     return;
   }
   const recs = rankTakers(ledger, null, existing?.owner ?? null);
   if (!recs.length) {
-    console.error('kalaga: installed agents have no headroom — wait for a reset, or: kala why');
+    console.error('kalaga: installed agents have no headroom — wait for a reset (kala status shows the windows)');
     return;
   }
   const choice = await pick(recs, ledger, null);
@@ -288,10 +289,11 @@ async function doStart(): Promise<void> {
   const fresh = st.goal.startsWith('not captured');
   const trust = await resolveTrust(next);
   console.error(`kalaga → launching ${next.key} now`);
-  if (fresh) console.error(`kalaga: ${STANDING_ORDERS} Set goal + next_step (kala state goal "…" / kala state next "…").`);
+  if (fresh) console.error(`kalaga: ${STANDING_ORDERS}`);
+  const external = externalStateFiles(repoDir);
   const prompt = fresh
-    ? (existing ? `${STANDING_ORDERS} Set goal + next_step (kala state goal "…" / kala state next "…").` : null)
-    : handoffInject(st, injectRichPrompt(), fromOwner);
+    ? (existing ? `${STANDING_ORDERS}${external.length ? ` ${externalStateInjectLine(external)}` : ''}` : null)
+    : handoffInject(st, injectRichPrompt(), fromOwner, external);
   const exitCode = await runAgent(next, repoDir, prompt, trust);
   await afterExit(next.key, exitCode, 0);
 }
@@ -309,10 +311,11 @@ async function doRun(agentKey: string): Promise<void> {
   const owned = mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(pre) });
   const trust = await resolveTrust(agent);
   const cold = owned.goal.startsWith('not captured');
-  if (cold) console.error(`kalaga: ${STANDING_ORDERS} Set goal + next_step (kala state goal "…" / kala state next "…").`);
+  const external = externalStateFiles(repoDir);
+  if (cold) console.error(`kalaga: ${STANDING_ORDERS}`);
   const prompt = cold
-    ? (existed ? `${STANDING_ORDERS} Set goal + next_step (kala state goal "…" / kala state next "…").` : null)
-    : handoffInject(owned, injectRichPrompt(), fromOwner);
+    ? (existed ? `${STANDING_ORDERS}${external.length ? ` ${externalStateInjectLine(external)}` : ''}` : null)
+    : handoffInject(owned, injectRichPrompt(), fromOwner, external);
   const exitCode = await runAgent(agent, repoDir, prompt, trust);
   await afterExit(agent.key, exitCode, 0);
 }
@@ -368,13 +371,10 @@ async function doSwitch(agentKey: string): Promise<void> {
       await liveAskAndMerge(agentFor(prev), repoDir, undefined, prevRec.id, hasTrustGrant(repoDir));
     }
   }
+  absorbExternalState();
   const after = loadState(repoDir) ?? pre;
   if (isThinState(after)) {
-    if (activeFlags.has('--strict-state')) {
-      console.error('kalaga: state is thin and --strict-state was set — refusing to switch. Enrich first: kala state …');
-      return;
-    }
-    console.error('kalaga: handoff state looks thin — taker may drift. Run live-ask, or: kala state …');
+    console.error('kalaga: handoff state looks thin — taker may drift. Tell the current CLI to update .kala/state.yaml, or rely on live-ask/hooks.');
   }
   if (!resolveExecutable(agent.interactive[0])) {
     console.error(`kalaga: ${agent.key} binary not found (looked for '${agent.interactive[0]}') — install it or check PATH`);
@@ -384,7 +384,7 @@ async function doSwitch(agentKey: string): Promise<void> {
   const fromOwner = pre.owner;
   const owned = mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(after) });
   const trust = await resolveTrust(agent);
-  const exitCode = await runAgent(agent, repoDir, handoffInject(owned, injectRichPrompt(), fromOwner), trust);
+  const exitCode = await runAgent(agent, repoDir, handoffInject(owned, injectRichPrompt(), fromOwner, externalStateFiles(repoDir)), trust);
   await afterExit(agent.key, exitCode, 1);
 }
 
@@ -416,33 +416,6 @@ async function doResume(agentKey: string | null): Promise<void> {
   await afterExit(agent.key, exitCode, 0);
 }
 
-function doState(sub: string | null, text: string): void {
-  const s = loadState(repoDir) ?? blankState(repoDir, currentBranch(repoDir));
-  if (!sub) { console.log(JSON.stringify(s, null, 2)); return; }
-  const value = text.trim();
-  if (!value && (sub === 'goal' || sub === 'next' || sub === 'note' || sub === 'done' || sub === 'neg')) {
-    const cur = sub === 'goal' ? s.goal
-      : sub === 'next' ? s.next_step
-      : sub === 'note' ? s.notes
-      : sub === 'done' ? s.done.join('\n')
-      : s.negative_constraints.join('\n');
-    console.log(cur);
-    return;
-  }
-  switch (sub) {
-    case 'goal': mergeState(repoDir, { goal: text }, 'manual'); break;
-    case 'next': mergeState(repoDir, { next_step: text }, 'manual'); break;
-    case 'note': mergeState(repoDir, { notes: text }, 'manual'); break;
-    case 'neg': mergeState(repoDir, { negative_constraints: [...s.negative_constraints, text] }, 'manual'); break;
-    case 'done': {
-      const next = [...s.done, text].slice(-FIELD_MAX.doneItems);
-      mergeState(repoDir, { done: next }, 'manual'); break;
-    }
-    default: console.error(`unknown state subcommand: ${sub}`); process.exit(1);
-  }
-  console.error(`kalaga: state updated (${sub})`);
-}
-
 async function doInit(force: boolean, installProjectHooks = true): Promise<void> {
   const f = stateFile(repoDir);
   if (!force && fs.existsSync(f)) {
@@ -459,6 +432,12 @@ async function doInit(force: boolean, installProjectHooks = true): Promise<void>
   s.notes = gitSummary(repoDir);
   saveState(repoDir, s);
   console.error(`kalaga: .kala/state.yaml created (branch=${branch ?? '—'}, ${s.modified_files.length} files)`);
+  const external = externalStateFiles(repoDir);
+  if (external.length) console.error(externalStateNotice(external));
+  absorbExternalState();
+  const gi = ensureGitignored(repoDir, ['.kala/']);
+  if (gi === 'created') console.error('kalaga: created .gitignore with .kala/');
+  else if (gi === 'appended') console.error('kalaga: added .kala/ to .gitignore');
 
   if (!installProjectHooks) {
     console.error('kalaga: skipped checkpoint hooks (--no-hooks); install anytime with: kala hooks install');
@@ -468,7 +447,7 @@ async function doInit(force: boolean, installProjectHooks = true): Promise<void>
   const { SUPPORTED_HOOK_AGENTS, installHooks } = await import('./hooks.ts');
   const installed = SUPPORTED_HOOK_AGENTS.filter((k) => isInstalled(agentFor(k)));
   if (installed.length === 0) {
-    console.error('kalaga: no supported agent CLIs on PATH — skipped checkpoint hooks (install later: kala hooks install --agents claude,agy,cursor,grok)');
+    console.error(`kalaga: no supported agent CLIs on PATH — skipped checkpoint hooks (install later: kala hooks install --agents ${SUPPORTED_HOOK_AGENTS.join(',')})`);
     return;
   }
   try {
@@ -501,7 +480,7 @@ function printVersion(): void {
 }
 
 function printHelp(): void {
-  console.log(`kalaga — local handoff across agy / cursor / grok / claude
+  console.log(`kalaga — local handoff across agy / cursor / grok / claude / codex
 
   kala                      pick an installed agent and start
   kala init [--force] [--no-hooks]
@@ -511,29 +490,23 @@ function printHelp(): void {
   kala recover              trap after a limit (even if launched outside kala)
   kala switch <agent>       hand off to <agent> now
   kala resume [agent]       reopen a captured session by id (default: owner)
-  kala why [deadAgent]      dry-run taker ranking
   kala trust [status|revoke <path>|revoke --all]
-  kala state                print the handoff state as JSON
-  kala state goal|next|note|neg|done [text]
-                            set that field, or print it when text is omitted
-  kala hooks install [--agents claude,agy,cursor,grok]
+  kala hooks install [--agents claude,agy,cursor,grok,codex]
                             install/merge checkpoint hooks in this repo
   kala hooks status         show installed hooks + last checkpoint age
   kala hooks uninstall      remove Kalaga hooks (preserve user hooks)
-  kala agents               list known agent keys
   kala --version            print version
 
   Flags (before or after the command):
     -v, --version           print version
     --assume-limit          on a TTY, treat a store-less exit as a limit hit
-    --strict-state          kala switch refuses while the handoff state is thin
     --force                 kala init replaces an existing state file
     --no-hooks              skip automatic checkpoint hook setup during kala init
-    --agents <list>         comma-separated hook agents (claude,agy,cursor,grok)
+    --agents <list>         comma-separated hook agents (claude,agy,cursor,grok,codex)
 
-  Headroom for Claude and Grok is labeled [logged] (what the local store
-  recorded). Cursor is [est.]. agy tokens stay unset; session ids come from
-  ~/.gemini/antigravity-cli when present (resume / live-ask).
+  Headroom for Claude, Grok, and Codex is labeled [logged] (what the local
+  store recorded). Cursor is [est.]. agy tokens stay unset; session ids come
+  from ~/.gemini/antigravity-cli when present (resume / live-ask).
 
   Requires Node ≥ 22.18 (LTS 22 / 24 / 26). Docs: README.md · SECURITY.md`);
 }
@@ -584,19 +557,12 @@ async function main(): Promise<void> {
       break;
     }
     case 'status': await printStatus(); break;
-    case 'why': await printWhy(rest[0] ?? null); break;
     case 'run': if (!rest[0]) throw new Error('usage: kala run <agent>'); await doRun(rest[0]); break;
     case 'recover': await doRecover(); break;
     case 'switch': if (!rest[0]) throw new Error('usage: kala switch <agent>'); await doSwitch(rest[0]); break;
     case 'resume': await doResume(rest[0] ?? null); break;
-    case 'state': doState(rest[0] ?? null, rest.slice(1).join(' ')); break;
     case 'trust': doTrust(rest); break;
     case 'init': await doInit(activeFlags.has('--force'), !activeFlags.has('--no-hooks')); break;
-    case 'agents': {
-      const ledger = await readLedger(repoDir);
-      console.log(ledger.map((u) => `${u.agent}${u.installed ? '' : ' (not installed)'}`).join(' '));
-      break;
-    }
     case 'help':
       printHelp();
       break;

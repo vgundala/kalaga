@@ -10,6 +10,7 @@ Certification records (pass / waive evidence) live under
 | ID | Version | Title | Status |
 |----|---------|-------|--------|
 | ARCH-001 | [v1](ARCH-001-product-architecture.v1.md) | Product architecture baseline | `locked` |
+| ARCH-002 | [v1](ARCH-002-vendor-adapters.v1.md) | Vendor adapter contract | `done` |
 | SEC-001 | [v1](SEC-001-security-remediation.v1.md) | Security remediation | `done` |
 | OPS-001 | [v1](history/OPS-001-share-readiness.v1.md) | Share readiness (early framing) | `superseded` |
 | OPS-001 | [v2](OPS-001-share-readiness.v2.md) | Share readiness | `done` |
@@ -23,6 +24,10 @@ Certification records (pass / waive evidence) live under
 | FEAT-004 | [v1](FEAT-004-continuous-checkpointing.v1.md) | Continuous checkpointing via agent lifecycle hooks | `superseded` |
 | FEAT-004 | [v2](FEAT-004-continuous-checkpointing.v2.md) | Continuous checkpointing via agent lifecycle hooks (review fixes) | `done` |
 | FEAT-004 | [v3](FEAT-004-continuous-checkpointing.v3.md) | Cursor and Grok hooks + cross-vendor deduplication | `done` |
+| FEAT-005 | [v1](FEAT-005-codex-adapter.v1.md) | OpenAI Codex CLI adapter | `done` (`CERT-010`) |
+| FEAT-009 | [v1](FEAT-009-external-state.v1.md) | External state detect + absorb + steer | `done` (`CERT-011`) |
+| FEAT-010 | [v1](FEAT-010-auto-gitignore.v1.md) | Auto-manage `.gitignore` | `done` (`CERT-012`) |
+| OPS-006 | [v1](OPS-006-cli-surface-prune.v1.md) | CLI surface prune (extractor-only public surface) | `done` (`CERT-013`) |
 
 Certify evidence: [`history/README.md`](history/README.md).
 
@@ -30,10 +35,12 @@ Certify evidence: [`history/README.md`](history/README.md).
 
 | Idea | Notes |
 |------|-------|
-| agy session discovery | Unlocks `kala resume agy` |
+| npm / Homebrew (`OPS-005`) | Public registry distribution |
+| Pluggable vendor adapters & `kala doctor` (`ARCH-002`) | Isolate per-CLI store/hook schemas |
+| Gemini CLI (`gemini`) adapter | Future backlog (Enterprise Gemini Code Assist / API key users; individual tiers use `agy`) |
 | Live-ask prompt polish | Only if live-ask often returns junk |
-| CI OS matrix | Extend OPS-002 after Win/macOS smoke |
-| npm / Homebrew | Optional distribution |
+| `kala run --goal` | Parked last. Rejected public command (OPS-006): Kalaga does not author the project goal |
+| `kala init --wire-docs` | Parked last. Would append a standing-order line to consumer `AGENTS.md` / `CLAUDE.md` |
 
 ## Status legend
 

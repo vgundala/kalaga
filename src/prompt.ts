@@ -61,7 +61,15 @@ export function injectRichPrompt(): boolean {
  *  PROTOCOL mode (pointer + goal + done + next + avoid + standing orders),
  *  still sanitized + capped. `rich` (config inject_rich_prompt: true) adds
  *  notes + modified files on top. Resume launches stay inject-free (FEAT-002). */
-export function handoffInject(s: HandoffState, rich = false, fromOwner?: string | null): string {
+/** Steering line for when other state-management files coexist in the repo:
+ *  .kala/state.yaml is authoritative; copy anything still missing once; stop
+ *  maintaining the other file. (Handoff also best-effort merges fresher external
+ *  fields into .kala/state.yaml — this line is the agent-facing contract.) */
+export function externalStateInjectLine(files: string[]): string {
+  return `Note: this repo also has ${files.join(', ')} used by another state-management convention. .kala/state.yaml is authoritative — if it lacks goal/done/next_step/negative_constraints that ${files.join(', ')} has, copy them into .kala/state.yaml now (once), then maintain only .kala/state.yaml.`;
+}
+
+export function handoffInject(s: HandoffState, rich = false, fromOwner?: string | null, externalFiles: string[] = []): string {
   const st: HandoffState = {
     ...s,
     goal: sanitizeHandoffField(s.goal, FIELD_MAX.goal),
@@ -96,6 +104,7 @@ export function handoffInject(s: HandoffState, rich = false, fromOwner?: string 
     avoidConstraints.length ? `Avoid: ${avoidConstraints.join(' | ')}` : '',
     rich && st.modified_files.length ? `Modified files: ${st.modified_files.join(', ')}` : '',
     rich && st.notes ? `Context: ${st.notes}` : '',
+    externalFiles.length ? externalStateInjectLine(externalFiles) : '',
     STANDING_ORDERS,
   ].filter(Boolean);
   return lines.join('\n');

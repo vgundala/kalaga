@@ -34,7 +34,7 @@ export interface HandoffState {
 
 export function blankState(repoDir: string, branch: string | null): HandoffState {
   return {
-    goal: 'not captured yet — tell the current agent its goal, or run: kala state goal "…"',
+    goal: 'not captured yet — tell the coding CLI what you want; Kalaga extracts into this file',
     status: 'IN_PROGRESS',
     owner: null,
     branch,
@@ -125,13 +125,155 @@ function refuseSymlink(p: string, what: string): boolean {
   }
 }
 
-export function loadState(repoDir: string): HandoffState | null {
-  const f = stateFile(repoDir);
-  const dir = path.dirname(f);
-  if (!refuseSymlink(dir, 'read state')) return null;
-  if (!refuseSymlink(f, 'read state')) return null;
-  let raw: string;
-  try { raw = fs.readFileSync(f, 'utf8'); } catch { return null; }
+// Collision detection: other tools (via standing orders in repo CLAUDE.md /
+// AGENTS.md / etc.) may keep their own handoff state at the repo root.
+// Two state files means two agents can read different contracts. Detection is
+// dynamic: scan repo instruction files for root-level state-file references,
+// plus a .session_state.yaml|.json fallback. At post-exit / init / handoff
+// seams (never on the runAgent critical path), kala best-effort absorbs
+// fresher external goal/next/done/notes/neg into .kala/state.yaml and names
+// the external file in the inject so the next CLI converges on .kala only.
+const EXTERNAL_INSTRUCTION_FILES = [
+  'CLAUDE.md', 'AGENTS.md', 'GEMINI.md', '.cursorrules',
+  '.claude/CLAUDE.md', '.claude/CLAUDE.local.md', '.cursor/rules',
+];
+const EXTERNAL_SCAN_CAP = 512 * 1024;
+// Only names that plausibly track handoff/session state — keeps a project's
+// own config.yaml / package.json out of the "other state mechanism" set.
+const EXTERNAL_STATE_NAME_RE = /state|session|handoff/i;
+/** Root-level `<basename>.(yaml|yml|json)` reference. Lookbehind rejects the
+ *  basename of a qualified path (`.kala/state.yaml` → our own file). */
+const EXTERNAL_STATE_REF_RE = /(?<![/\w])([A-Za-z0-9_.-]+)\.(?:yaml|yml|json)\b/gi;
+
+function existsAsFile(p: string): boolean {
+  try { return fs.lstatSync(p).isFile(); } catch { return false; }
+}
+
+/** Returns root-level, kala-external state files that exist in `repoDir`
+ *  (empty = clean). Detection is dynamic: it reads the repo's instruction
+ *  files for state-file references, so a repo's own standing order (e.g. a
+ *  global CLAUDE.md) names its file without kala hardcoding it. */
+export function externalStateFiles(repoDir: string): string[] {
+  const found = new Set<string>();
+  const addIfStateFile = (candidate: string): void => {
+    if (candidate.includes('/')) return; // only repo-root files
+    if (!EXTERNAL_STATE_NAME_RE.test(candidate)) return;
+    if (existsAsFile(path.join(repoDir, candidate))) found.add(candidate);
+  };
+  for (const rel of EXTERNAL_INSTRUCTION_FILES) {
+    const full = path.join(repoDir, rel);
+    if (!existsAsFile(full)) continue;
+    let raw: string;
+    try { raw = fs.readFileSync(full, 'utf8').slice(0, EXTERNAL_SCAN_CAP); } catch { continue; }
+    for (const m of raw.matchAll(EXTERNAL_STATE_REF_RE)) addIfStateFile(m[0]);
+  }
+  // Fallback for the common convention even when no instruction file names it.
+  for (const cand of ['.session_state.yaml', '.session_state.json']) addIfStateFile(cand);
+  return [...found];
+}
+
+/** One-line stderr notice when other state trackers coexist in this repo. */
+export function externalStateNotice(files: string[]): string {
+  return `kalaga: external state detected: ${files.join(', ')} — not kala-managed. Kalaga absorbs fresher goal/next/done into .kala/state.yaml at handoff/init; maintain only .kala/state.yaml going forward.`;
+}
+
+interface ExternalSnapshot {
+  file: string;
+  ts: number;
+  goal: string;
+  next_step: string;
+  notes: string;
+  done: string[];
+  negative_constraints: string[];
+}
+
+/** Best-effort read of one external state file. Never throws; null on any
+ *  problem (symlink, unreadable, not a handoff-style state file, too big).
+ *  Values are trusted the same way `.kala/state.yaml` is: they enter the
+ *  inject only through the existing sanitization path. */
+function readExternalSnapshot(repoDir: string, file: string): ExternalSnapshot | null {
+  const p = path.join(repoDir, file);
+  try {
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > 1_000_000) return null;
+    const parsed = parseHandoffYaml(fs.readFileSync(p, 'utf8'));
+    if (!parsed) return null;
+    return {
+      file,
+      ts: Date.parse(parsed.top.updated ?? '') || st.mtimeMs,
+      goal: (parsed.top.goal ?? '').trim(),
+      next_step: (parsed.top.next_step ?? '').trim(),
+      notes: (parsed.top.notes ?? '').trim(),
+      done: parsed.lists.done,
+      negative_constraints: parsed.lists.negative_constraints,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const EXTERNAL_BLANK_GOAL = 'not captured';
+const EXTERNAL_BLANK_NEXT = 'read the repo, then ask the user what to do';
+
+/** Best-effort, freshness-aware merge of any external state trackers into the
+ *  current `.kala/state.yaml` so a handoff carries the most accurate picture
+ *  at that moment — kala cannot control other processes, but it can read
+ *  what they left on disk. Rules:
+ *  - blank/placeholder kala fields ← freshest external value
+ *  - non-blank kala fields ← external value only if external is newer
+ *  - done / negative_constraints ← union (newest-kept, capped)
+ *  - kala-owned fields (status, owner, branch, modified_files, sessions) are
+ *    never touched. Returns null when there is nothing to merge. */
+export function mergeExternalState(repoDir: string): { patch: Partial<HandoffState>; files: string[] } | null {
+  const files = externalStateFiles(repoDir);
+  if (!files.length) return null;
+  const kala = loadState(repoDir);
+  const kalaTs = kala ? Date.parse(kala.updated) || 0 : 0;
+  const kalaGoalBlank = !kala || !kala.goal.trim() || kala.goal.startsWith(EXTERNAL_BLANK_GOAL);
+  const kalaNextBlank = !kala || !kala.next_step.trim() || kala.next_step.trim() === EXTERNAL_BLANK_NEXT;
+  const kalaNotesBlank = !kala || !kala.notes.trim();
+
+  const snaps = files
+    .map((f) => ({ f, s: readExternalSnapshot(repoDir, f) }))
+    .filter((x): x is { f: string; s: ExternalSnapshot } => x.s !== null)
+    .sort((a, b) => b.s.ts - a.s.ts);
+  if (!snaps.length) return null;
+
+  const patch: Partial<HandoffState> = {};
+  const used = new Set<string>();
+  const doneBase = (kala?.done ?? []).map((d) => d.trim()).filter(Boolean);
+  const negBase = (kala?.negative_constraints ?? []).map((d) => d.trim()).filter(Boolean);
+  const doneSeen = new Set(doneBase);
+  const negSeen = new Set(negBase);
+  const doneExtra: string[] = [];
+  const negExtra: string[] = [];
+
+  for (const { f, s } of snaps) {
+    const fresher = s.ts > kalaTs;
+    if (s.goal && (kalaGoalBlank || fresher) && !patch.goal) { patch.goal = s.goal; used.add(f); }
+    if (s.next_step && (kalaNextBlank || fresher) && !patch.next_step) { patch.next_step = s.next_step; used.add(f); }
+    if (s.notes && (kalaNotesBlank || fresher) && !patch.notes) { patch.notes = s.notes; used.add(f); }
+    for (const d of s.done) {
+      const t = d.trim();
+      if (t && !doneSeen.has(t)) { doneSeen.add(t); doneExtra.push(t); used.add(f); }
+    }
+    for (const n of s.negative_constraints) {
+      const t = n.trim();
+      if (t && !negSeen.has(t)) { negSeen.add(t); negExtra.push(t); used.add(f); }
+    }
+  }
+
+  if (doneExtra.length) patch.done = [...doneBase, ...doneExtra].slice(-12);
+  if (negExtra.length) patch.negative_constraints = [...negBase, ...negExtra].slice(-20);
+
+  if (!Object.keys(patch).length) return null;
+  return { patch, files: [...used] };
+}
+
+/** Tolerant parse of the YAML subset we write (and that the session-state
+ *  protocol uses). Unknown keys land in `top` but do not count as a
+ *  recognized state file. null when no known key was seen. */
+function parseHandoffYaml(raw: string): { top: Record<string, string>; lists: Record<string, string[]> } | null {
   try {
     const top: Record<string, string> = {};
     const lists: Record<string, string[]> = { modified_files: [], negative_constraints: [], done: [] };
@@ -165,28 +307,39 @@ export function loadState(repoDir: string): HandoffState | null {
       else top[key] = v;
     }
     if (!saw) return null;
-    const orNull = (v: string | undefined) => (v && v !== 'null' ? v : null);
-    const owner = orNull(top.owner);
-    const s: HandoffState = {
-      goal: top.goal ?? '',
-      status: normalizeStatus(top.status),
-      // owner is interpolated into the handoff prompt — only known
-      // agent keys are trustworthy; anything else (poisoned state) → null.
-      owner: owner && (AGENT_ORDER as readonly string[]).includes(owner) ? owner : null,
-      branch: orNull(top.branch),
-      updated: top.updated ?? new Date().toISOString(),
-      modified_files: lists.modified_files,
-      negative_constraints: lists.negative_constraints,
-      done: lists.done,
-      next_step: top.next_step ?? '',
-      notes: top.notes ?? '',
-      sessions: parseSessions(raw),
-    };
-    return s;
-  } catch (e) {
-    if (e instanceof Error && /symlink/.test(e.message)) throw e;
+    return { top, lists };
+  } catch {
     return null;
   }
+}
+
+export function loadState(repoDir: string): HandoffState | null {
+  const f = stateFile(repoDir);
+  const dir = path.dirname(f);
+  if (!refuseSymlink(dir, 'read state')) return null;
+  if (!refuseSymlink(f, 'read state')) return null;
+  let raw: string;
+  try { raw = fs.readFileSync(f, 'utf8'); } catch { return null; }
+  const parsed = parseHandoffYaml(raw);
+  if (!parsed) return null;
+  const { top, lists } = parsed;
+  const orNull = (v: string | undefined) => (v && v !== 'null' ? v : null);
+  const owner = orNull(top.owner);
+  return {
+    goal: top.goal ?? '',
+    status: normalizeStatus(top.status),
+    // owner is interpolated into the handoff prompt — only known
+    // agent keys are trustworthy; anything else (poisoned state) → null.
+    owner: owner && (AGENT_ORDER as readonly string[]).includes(owner) ? owner : null,
+    branch: orNull(top.branch),
+    updated: top.updated ?? new Date().toISOString(),
+    modified_files: lists.modified_files,
+    negative_constraints: lists.negative_constraints,
+    done: lists.done,
+    next_step: top.next_step ?? '',
+    notes: top.notes ?? '',
+    sessions: parseSessions(raw),
+  };
 }
 
 export function saveState(repoDir: string, s: HandoffState): void {

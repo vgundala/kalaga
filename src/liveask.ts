@@ -13,12 +13,12 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { resolveExecutable, resolveSpawnTarget, stateFile } from './config.ts';
+import { adapterFor } from './adapters/index.ts';
 import type { AgentConfig } from './config.ts';
 import { loadHookState } from './hook.ts';
 import { isThinState, loadState, mergeState, saveState } from './state/state.ts';
 import type { HandoffState } from './state/state.ts';
 import { sanitizeHandoffField, FIELD_MAX, sanitizeHandoffList } from './prompt.ts';
-import { resumeArgv } from './launch.ts';
 import { consumeIndentedBlock, isYamlBlockIndicator, parseYamlInlineList, parseYamlScalar, renderYamlBlock } from './util/yaml.ts';
 
 export const LIVE_ASK_TIMEOUT_MS = 30_000;
@@ -93,14 +93,10 @@ export interface LiveAskPatch {
 
 /** Headless argv for a one-shot prompt (resolved binary is prepended by the
  *  caller). When `sessionId` is set, resume flags (and trust flags) come
- *  before `headless`. Two-arg calls stay resume-free. */
+ *  before `headless` unless the agent specifies `headlessResumePrefix`
+ *  (e.g. `codex exec --sandbox read-only resume <id>`). Two-arg calls stay resume-free. */
 export function liveAskArgv(agent: AgentConfig, prompt: string, sessionId?: string, trust = false): string[] {
-  const head: string[] = [];
-  if (sessionId) {
-    head.push(...resumeArgv(agent, sessionId));
-    if (trust && agent.trustFlags.length) head.push(...agent.trustFlags);
-  }
-  return [...head, ...agent.headless, prompt];
+  return adapterFor(agent.key).liveAskArgv(prompt, sessionId, trust);
 }
 
 /** Spawn the agent in print mode with piped stdio and a hard timeout.

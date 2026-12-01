@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { loadHookConfig } from './config.ts';
+import { hookAdapterFor } from './adapters/hook-index.ts';
 import type { HookConfig } from './config.ts';
 
 export const MAX_STDIN_BYTES = 64 * 1024;
@@ -27,7 +28,7 @@ export interface HookState {
   lastToolUseId?: string | null;
 }
 
-const VALID_HOOK_AGENTS = new Set(['claude', 'agy', 'cursor', 'grok']);
+const VALID_HOOK_AGENTS = new Set(['claude', 'agy', 'cursor', 'grok', 'codex']);
 
 export interface HookEvalResult {
   shouldNudge: boolean;
@@ -171,7 +172,10 @@ export function isSelfEdit(
   for (const ti of toolInputs) {
     if (!ti) continue;
     if (targetsStateFile(ti.file_path) || targetsStateFile(ti.path)) return true;
-    if (commandTouchesState(ti.command)) return true;
+    if (commandTouchesState(ti.command) || commandTouchesState(ti.cmd) || commandTouchesState(ti.patch) || commandTouchesState(ti.input)) return true;
+  }
+  if (typeof payload.tool_input === 'string' && commandTouchesState(payload.tool_input)) {
+    return true;
   }
   if (toolArgs) {
     if (
@@ -413,9 +417,9 @@ export function evaluateHook(opts: {
     return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
   }
 
-  // Mid-turn nudges: claude/cursor/grok PostToolUse, agy PreInvocation.
+  // Mid-turn nudges: claude/cursor/grok/codex PostToolUse, agy PreInvocation.
   if (
-    ((opts.agent === 'claude' || opts.agent === 'cursor' || opts.agent === 'grok') && opts.event === 'PostToolUse') ||
+    ((opts.agent === 'claude' || opts.agent === 'cursor' || opts.agent === 'grok' || opts.agent === 'codex') && opts.event === 'PostToolUse') ||
     (opts.agent === 'agy' && opts.event === 'PreInvocation')
   ) {
     const thresholdMet = state.editsSinceCheckpoint >= config.edit_threshold;
@@ -440,42 +444,10 @@ export function evaluateHook(opts: {
     if (state.editsSinceCheckpoint < 1) {
       return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
     }
-    if (opts.agent === 'claude') {
-      if (opts.payload.stop_hook_active === true) {
-        return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-      }
-      return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
+    if (!hookAdapterFor(opts.agent).allowStopNudge(opts.payload)) {
+      return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
     }
-    if (opts.agent === 'cursor') {
-      if (
-        opts.payload.stop_hook_active === true ||
-        opts.payload.status === 'aborted' ||
-        (typeof opts.payload.loop_count === 'number' && opts.payload.loop_count > 0)
-      ) {
-        return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-      }
-      return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-    }
-    if (opts.agent === 'grok') {
-      if (
-        opts.payload.stopHookActive === true ||
-        opts.payload.stop_hook_active === true ||
-        (typeof opts.payload.subagentType === 'string' && opts.payload.subagentType.length > 0) ||
-        (typeof opts.payload.reason === 'string' && opts.payload.reason !== 'end_turn')
-      ) {
-        return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-      }
-      return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-    }
-    if (opts.agent === 'agy') {
-      if (
-        opts.payload.continuationActive === true ||
-        opts.payload.terminationReason !== 'NO_TOOL_CALL'
-      ) {
-        return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-      }
-      return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-    }
+    return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
   }
 
   return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
@@ -487,65 +459,8 @@ export function formatVendorOutput(
   result: { shouldNudge: boolean; editsSinceCheckpoint?: number; state?: HookState },
 ): Record<string, unknown> {
   if (!result.shouldNudge) return {};
-  if (agent === 'agy' && event === 'PostToolUse') return {};
-
   const edits = result.editsSinceCheckpoint ?? result.state?.editsSinceCheckpoint ?? 0;
-  const nudge = buildNudgeText(edits);
-
-  if (agent === 'claude' || agent === 'grok') {
-    if (event === 'PostToolUse') {
-      return {
-        hookSpecificOutput: {
-          hookEventName: 'PostToolUse',
-          additionalContext: nudge,
-        },
-      };
-    }
-    if (event === 'Stop') {
-      return {
-        decision: 'block',
-        reason: nudge,
-      };
-    }
-    return {};
-  }
-
-  if (agent === 'cursor') {
-    if (event === 'PostToolUse') {
-      return {
-        additional_context: nudge,
-      };
-    }
-    if (event === 'Stop') {
-      return {
-        followup_message: nudge,
-      };
-    }
-    return {};
-  }
-
-  if (agent === 'agy') {
-    if (event === 'PreInvocation') {
-      return {
-        injectSteps: [
-          {
-            systemMessage: {
-              systemMessage: nudge,
-            },
-          },
-        ],
-      };
-    }
-    if (event === 'Stop') {
-      return {
-        decision: 'continue',
-        reason: nudge,
-      };
-    }
-    return {};
-  }
-
-  return {};
+  return hookAdapterFor(agent).formatOutput(event, buildNudgeText(edits));
 }
 
 function sanitizeErrorMessage(err: unknown): string {
