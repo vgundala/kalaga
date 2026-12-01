@@ -51,6 +51,20 @@ const { parseCliArgs } = await import(srcUrl('util/cliargs.ts'));
 const REPO = path.resolve(HERE, '..');
 const BIN = path.join(REPO, 'bin', 'kala');
 
+section('ARCH-002: vendor adapter registry');
+await test('every agent has a store adapter and a hook policy adapter', async () => {
+  const hooks = await import(srcUrl('adapters/hook-index.ts'));
+  for (const key of cfg.AGENT_ORDER) {
+    const store = cfg.adapterFor(key);
+    assert.strictEqual(store.key, key);
+    assert.strictEqual(store.config.key, key);
+    const hook = hooks.hookAdapterFor(key);
+    assert.strictEqual(hook.key, key);
+    assert.ok(hook.relPath.length > 0);
+  }
+  assert.throws(() => cfg.adapterFor('nope'), /unknown agent/);
+});
+
 section('sanitize / inject (P2/P3)');
 await test('strips C0 controls + DEL, keeps \\n \\t', () => {
   assert.strictEqual(sanitizeHandoffField('a\x00b\x08c\x07f\x09g\nh\x1fi\x7f', 100), 'abcf\tg\nhi');

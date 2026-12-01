@@ -36,88 +36,7 @@ export interface AgentConfig {
   metadataOnlyStore?: boolean;
 }
 
-/** Vendor limit phrases. Bare words like "quota" match ordinary prose. */
-const LIMIT_PATTERNS = [
-  'usage limit',
-  '\\bhit your [\\w\\s-]{0,30}limit\\b',
-  'quota exceeded',
-  '\\bover (?:your |the )?(?:[a-z]+ )?quota\\b',
-  'out of quota',
-  'insufficient (?:credits|quota|balance|funds)',
-  'out of credits',
-  '\\brate[ -]?limit(?:ed| exceeded| reached)\\b',
-  '\\brate_limit_(?:error|exceeded)\\b',
-  '\\b(?:usage_limit_exceeded|usageLimitExceeded|rateLimitExceeded|sessionBudgetExceeded|apiKeySpendLimitExceeded|projectSpendLimitExceeded|organizationSpendLimitExceeded)\\b',
-  'limit reached',
-  'spending limit',
-  'session limit',
-  'too many requests',
-  '\\b(?:usage|limit) resets? (?:at|in)\\b',
-];
-
-export const AGENTS: Record<AgentKey, AgentConfig> = {
-  agy: {
-    key: 'agy',
-    interactive: ['agy'],
-    promptPrefix: '-i',
-    trustFlags: [],
-    headless: ['--mode', 'plan', '--effort', 'low', '--disable-slash-commands', '-p', '--output-format', 'text'],
-    resumeByIdPrefix: ['--conversation'],
-    ceiling: 250_000,
-    limitPatterns: [...LIMIT_PATTERNS],
-    // Session ids: ~/.gemini/antigravity-cli/cache/last_conversations.json
-    // + conversations/<uuid>.db (see ledger.agySessionHint). No public token store.
-    store: { kind: 'meta', dir: '.gemini/antigravity-cli' },
-    metadataOnlyStore: true,
-  },
-  cursor: {
-    key: 'cursor',
-    interactive: ['cursor-agent'],
-    promptPrefix: '',
-    trustFlags: ['--trust'],
-    headless: ['--mode', 'ask', '-p', '--output-format', 'text'],
-    resumeByIdPrefix: ['--resume'],
-    ceiling: 250_000,
-    limitPatterns: [...LIMIT_PATTERNS],
-    store: { kind: 'meta' },
-  },
-  grok: {
-    key: 'grok',
-    interactive: ['grok'],
-    promptPrefix: '',
-    trustFlags: [],
-    headless: ['--permission-mode', 'plan', '--output-format', 'plain', '--reasoning-effort', 'low', '--max-turns', '1', '-p'],
-    resumeByIdPrefix: ['-r'],
-    ceiling: 250_000,
-    limitPatterns: [...LIMIT_PATTERNS],
-    store: { kind: 'sqlite' },
-  },
-  claude: {
-    key: 'claude',
-    interactive: ['claude'],
-    promptPrefix: '',
-    trustFlags: [],
-    headless: ['--disallowedTools', 'Edit,Write,MultiEdit,Bash', '-p', '--output-format', 'text'],
-    resumeByIdPrefix: ['-r'],
-    ceiling: 250_000,
-    limitPatterns: [...LIMIT_PATTERNS],
-    store: { kind: 'jsonl' },
-  },
-  codex: {
-    key: 'codex',
-    interactive: ['codex'],
-    promptPrefix: '',
-    trustFlags: ['--trust'],
-    headless: ['exec', '--sandbox', 'read-only'],
-    resumeByIdPrefix: ['resume'],
-    headlessResumePrefix: ['exec', '--sandbox', 'read-only', 'resume'],
-    ceiling: 250_000,
-    limitPatterns: [...LIMIT_PATTERNS],
-    store: { kind: 'sqlite' },
-  },
-};
-
-export const AGENT_ORDER: AgentKey[] = ['agy', 'cursor', 'grok', 'claude', 'codex'];
+export { LIMIT_PATTERNS } from './limits.ts';
 
 // Tokens remaining before the bottom bar starts warning.
 export const WARN_THRESHOLD = 15_000;
@@ -227,22 +146,7 @@ export function loadHookConfig(): HookConfig {
   return out;
 }
 
-/**
- * Built-in agent roster as shallow copies (SEC-001 M1). Token ceilings are
- * fixed builtins for headroom estimates — `~/.kala/config.yaml` does not
- * override them (only trust_ttl_days / inject_rich_prompt are read elsewhere).
- */
-export function loadAgents(): Record<AgentKey, AgentConfig> {
-  return Object.fromEntries(
-    AGENT_ORDER.map((k) => [k, { ...AGENTS[k], limitPatterns: [...AGENTS[k].limitPatterns], store: { ...AGENTS[k].store } }]),
-  ) as Record<AgentKey, AgentConfig>;
-}
-
-export function agentFor(key: string): AgentConfig {
-  const a = loadAgents()[key as AgentKey];
-  if (!a) throw new Error(`unknown agent '${key}' (known: ${AGENT_ORDER.join(', ')})`);
-  return a;
-}
+export { AGENTS, AGENT_ORDER, adapterFor, loadAgents, agentFor } from './adapters/index.ts';
 
 /** Is this agent's CLI actually installed? Absolute paths → exists; bare
  *  names → PATH lookup. This is how kala discovers the roster on a machine

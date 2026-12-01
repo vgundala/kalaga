@@ -677,25 +677,27 @@ export function installHooks(
   }
   const kalaBin = opts.kalaBin ?? resolveKalaBin();
   const cfg = opts.config ?? loadHookConfig();
-  let agyGitignoreWarning = false;
-  let cursorGitignoreWarning = false;
-  let grokGitignoreWarning = false;
-  let codexGitignoreWarning = false;
-
+  const gitignoreWarning: Record<HookAgentKey, boolean> = {
+    claude: false, agy: false, cursor: false, grok: false, codex: false,
+  };
+  const installByAgent: Record<HookAgentKey, (repo: string, bin: string, hookCfg: HookConfig) => { gitignoreWarning: boolean }> = {
+    claude: (repo, bin, hookCfg) => { installClaudeHooks(repo, bin, hookCfg); return { gitignoreWarning: false }; },
+    agy: installAgyHooks,
+    cursor: installCursorHooks,
+    grok: installGrokHooks,
+    codex: installCodexHooks,
+  };
   for (const agent of agents) {
-    if (agent === 'claude') {
-      installClaudeHooks(repoDir, kalaBin, cfg);
-    } else if (agent === 'agy') {
-      if (installAgyHooks(repoDir, kalaBin, cfg).gitignoreWarning) agyGitignoreWarning = true;
-    } else if (agent === 'cursor') {
-      if (installCursorHooks(repoDir, kalaBin, cfg).gitignoreWarning) cursorGitignoreWarning = true;
-    } else if (agent === 'grok') {
-      if (installGrokHooks(repoDir, kalaBin, cfg).gitignoreWarning) grokGitignoreWarning = true;
-    } else if (agent === 'codex') {
-      if (installCodexHooks(repoDir, kalaBin, cfg).gitignoreWarning) codexGitignoreWarning = true;
-    }
+    gitignoreWarning[agent] = installByAgent[agent](repoDir, kalaBin, cfg).gitignoreWarning;
   }
-  return { agents, kalaBin, agyGitignoreWarning, cursorGitignoreWarning, grokGitignoreWarning, codexGitignoreWarning };
+  return {
+    agents,
+    kalaBin,
+    agyGitignoreWarning: gitignoreWarning.agy,
+    cursorGitignoreWarning: gitignoreWarning.cursor,
+    grokGitignoreWarning: gitignoreWarning.grok,
+    codexGitignoreWarning: gitignoreWarning.codex,
+  };
 }
 
 export function uninstallHooks(
@@ -704,18 +706,15 @@ export function uninstallHooks(
 ): { removed: HookAgentKey[] } {
   const agents = opts.agents ?? [...SUPPORTED_HOOK_AGENTS];
   const removed: HookAgentKey[] = [];
+  const uninstallByAgent: Record<HookAgentKey, (repo: string) => boolean> = {
+    claude: uninstallClaudeHooks,
+    agy: uninstallAgyHooks,
+    cursor: uninstallCursorHooks,
+    grok: uninstallGrokHooks,
+    codex: uninstallCodexHooks,
+  };
   for (const agent of agents) {
-    if (agent === 'claude') {
-      if (uninstallClaudeHooks(repoDir)) removed.push('claude');
-    } else if (agent === 'agy') {
-      if (uninstallAgyHooks(repoDir)) removed.push('agy');
-    } else if (agent === 'cursor') {
-      if (uninstallCursorHooks(repoDir)) removed.push('cursor');
-    } else if (agent === 'grok') {
-      if (uninstallGrokHooks(repoDir)) removed.push('grok');
-    } else if (agent === 'codex') {
-      if (uninstallCodexHooks(repoDir)) removed.push('codex');
-    }
+    if (uninstallByAgent[agent](repoDir)) removed.push(agent);
   }
   return { removed };
 }

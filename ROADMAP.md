@@ -44,8 +44,9 @@ Add first-class adapters (launch, resume-by-id, store limit trap, headroom ledge
 
 ### 1.3 Solving Vendor Store Fragility (`ARCH-002`)
 Vendor CLIs frequently change their on-disk SQLite schemas, JSONL formats, and directory layouts. To prevent vendor churn from breaking Kalaga:
-- [ ] **Pluggable Vendor Adapter Contract (`src/adapters/<agent>.ts`)**:
-  - Isolate each CLI's binary names, headless flags, store paths, SQLite/JSONL parsers, and hook schemas into a self-contained adapter module implementing a strict `VendorAdapter` interface.
+- [x] **Pluggable Vendor Adapter Contract (`src/adapters/<agent>.ts`)** — ARCH-002 v1:
+  - Store, resume, live-ask, and session text live on `VendorAdapter`. Stop-nudge rules and nudge JSON live on a separate hook adapter so `kala _hook` does not load the ledger.
+  - Hook JSON install bodies still sit in `src/hooks.ts` and are dispatched through a per-agent table.
 - [ ] **Versioned Store Probes & Schema Fixtures**:
   - Maintain fixture snapshots for multiple vendor versions (Claude v2.x, Grok Build v1.x, Cursor chat meta, `agy` conversation DBs, Codex sessions) so format migrations are caught in CI.
 - [ ] **`kala doctor` Diagnostic Command**:
@@ -94,8 +95,6 @@ Kalaga's mechanical state engine is 100% deterministic, while semantic fields (`
   - If an agent hits a hard quota wall mid-turn before updating `.kala/state.yaml` (`editsSinceCheckpoint > 0`), automatically inject the uncheckpointed file list (`"Uncheckpointed edits before exit: src/a.ts, src/b.ts — inspect git diff"`) into the next agent's handoff prompt.
 - [ ] **Incoming-Agent Pre-Flight Reconciliation**:
   - When Agent A dies on a hard limit (so `live-ask` cannot query Agent A), instruct incoming Agent B on turn 1 to reconcile `git diff` against `.kala/state.yaml` before writing new code.
-- [ ] **Cold-Start Goal Capture**:
-  - Support `kala run <agent> --goal "…"` (or capture the user's initial prompt via `PreInvocation` / `UserPromptSubmit` hooks) so `.kala/state.yaml` never remains in a blank `"not captured yet"` state during the first session.
 
 ---
 
@@ -113,4 +112,12 @@ Goal: Establish `.kala/state.yaml` as the open local standard for **dynamic work
 
 ### 3.2 Open Handoff Protocol Specification (`SPEC-1.0`)
 - [ ] Publish the `.kala/state.yaml` schema, role-handoff state machine, and security sanitization rules as a standalone, vendor-neutral specification.
-- [ ] Provide `kala init --wire-docs` to append a one-line `.kala/state.yaml` standing-order reference to `AGENTS.md` / `CLAUDE.md` so even agents launched outside `kala` maintain the shared state contract.
+
+---
+
+## Parked (last)
+
+Not scheduled. Do these only after the horizons above are done.
+
+- [ ] **`kala run <agent> --goal "…"`** — rejected for the public CLI (OPS-006). Kalaga does not author the project; the coding CLI does, and hooks / live-ask extract into `.kala/state.yaml`. Revisit only if that product lock changes.
+- [ ] **`kala init --wire-docs`** — append a one-line `.kala/state.yaml` standing order to a consumer repo's `AGENTS.md` / `CLAUDE.md`. External-state absorb (FEAT-009) already reads those files; rewriting them is a separate, last-priority tool.

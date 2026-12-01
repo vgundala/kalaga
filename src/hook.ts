@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { loadHookConfig } from './config.ts';
+import { hookAdapterFor } from './adapters/hook-index.ts';
 import type { HookConfig } from './config.ts';
 
 export const MAX_STDIN_BYTES = 64 * 1024;
@@ -443,42 +444,10 @@ export function evaluateHook(opts: {
     if (state.editsSinceCheckpoint < 1) {
       return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
     }
-    if (opts.agent === 'claude' || opts.agent === 'codex') {
-      if (opts.payload.stop_hook_active === true) {
-        return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-      }
-      return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
+    if (!hookAdapterFor(opts.agent).allowStopNudge(opts.payload)) {
+      return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
     }
-    if (opts.agent === 'cursor') {
-      if (
-        opts.payload.stop_hook_active === true ||
-        opts.payload.status === 'aborted' ||
-        (typeof opts.payload.loop_count === 'number' && opts.payload.loop_count > 0)
-      ) {
-        return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-      }
-      return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-    }
-    if (opts.agent === 'grok') {
-      if (
-        opts.payload.stopHookActive === true ||
-        opts.payload.stop_hook_active === true ||
-        (typeof opts.payload.subagentType === 'string' && opts.payload.subagentType.length > 0) ||
-        (typeof opts.payload.reason === 'string' && opts.payload.reason !== 'end_turn')
-      ) {
-        return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-      }
-      return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-    }
-    if (opts.agent === 'agy') {
-      if (
-        opts.payload.continuationActive === true ||
-        opts.payload.terminationReason !== 'NO_TOOL_CALL'
-      ) {
-        return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-      }
-      return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
-    }
+    return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
   }
 
   return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
@@ -490,65 +459,8 @@ export function formatVendorOutput(
   result: { shouldNudge: boolean; editsSinceCheckpoint?: number; state?: HookState },
 ): Record<string, unknown> {
   if (!result.shouldNudge) return {};
-  if (agent === 'agy' && event === 'PostToolUse') return {};
-
   const edits = result.editsSinceCheckpoint ?? result.state?.editsSinceCheckpoint ?? 0;
-  const nudge = buildNudgeText(edits);
-
-  if (agent === 'claude' || agent === 'grok' || agent === 'codex') {
-    if (event === 'PostToolUse') {
-      return {
-        hookSpecificOutput: {
-          hookEventName: 'PostToolUse',
-          additionalContext: nudge,
-        },
-      };
-    }
-    if (event === 'Stop') {
-      return {
-        decision: 'block',
-        reason: nudge,
-      };
-    }
-    return {};
-  }
-
-  if (agent === 'cursor') {
-    if (event === 'PostToolUse') {
-      return {
-        additional_context: nudge,
-      };
-    }
-    if (event === 'Stop') {
-      return {
-        followup_message: nudge,
-      };
-    }
-    return {};
-  }
-
-  if (agent === 'agy') {
-    if (event === 'PreInvocation') {
-      return {
-        injectSteps: [
-          {
-            systemMessage: {
-              systemMessage: nudge,
-            },
-          },
-        ],
-      };
-    }
-    if (event === 'Stop') {
-      return {
-        decision: 'continue',
-        reason: nudge,
-      };
-    }
-    return {};
-  }
-
-  return {};
+  return hookAdapterFor(agent).formatOutput(event, buildNudgeText(edits));
 }
 
 function sanitizeErrorMessage(err: unknown): string {

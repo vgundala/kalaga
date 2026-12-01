@@ -10,6 +10,7 @@ Certification records (pass / waive evidence) live under
 | ID | Version | Title | Status |
 |----|---------|-------|--------|
 | ARCH-001 | [v1](ARCH-001-product-architecture.v1.md) | Product architecture baseline | `locked` |
+| ARCH-002 | [v1](ARCH-002-vendor-adapters.v1.md) | Vendor adapter contract | `done` |
 | SEC-001 | [v1](SEC-001-security-remediation.v1.md) | Security remediation | `done` |
 | OPS-001 | [v1](history/OPS-001-share-readiness.v1.md) | Share readiness (early framing) | `superseded` |
 | OPS-001 | [v2](OPS-001-share-readiness.v2.md) | Share readiness | `done` |
@@ -38,7 +39,8 @@ Certify evidence: [`history/README.md`](history/README.md).
 | Pluggable vendor adapters & `kala doctor` (`ARCH-002`) | Isolate per-CLI store/hook schemas |
 | Gemini CLI (`gemini`) adapter | Future backlog (Enterprise Gemini Code Assist / API key users; individual tiers use `agy`) |
 | Live-ask prompt polish | Only if live-ask often returns junk |
-| `kala init --wire-docs` | Horizon 3 — append `.kala/state.yaml` standing order to consumer `AGENTS.md` / `CLAUDE.md` |
+| `kala run --goal` | Parked last. Rejected public command (OPS-006): Kalaga does not author the project goal |
+| `kala init --wire-docs` | Parked last. Would append a standing-order line to consumer `AGENTS.md` / `CLAUDE.md` |
 
 ## Status legend
 
