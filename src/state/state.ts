@@ -34,7 +34,7 @@ export interface HandoffState {
 
 export function blankState(repoDir: string, branch: string | null): HandoffState {
   return {
-    goal: 'not captured yet — tell the current agent its goal, or run: kala state goal "…"',
+    goal: 'not captured yet — tell the coding CLI what you want; Kalaga extracts into this file',
     status: 'IN_PROGRESS',
     owner: null,
     branch,
@@ -125,46 +125,47 @@ function refuseSymlink(p: string, what: string): boolean {
   }
 }
 
-// Collision detection: other tools (often via standing orders in a global
-// CLAUDE.md / AGENTS.md) may keep their own handoff state at the repo root.
+// Collision detection: other tools (via standing orders in repo CLAUDE.md /
+// AGENTS.md / etc.) may keep their own handoff state at the repo root.
 // Two state files means two agents can read different contracts. Detection is
-// dynamic: scan the instruction files for references to root-level state
-// files, plus a small known-convention fallback. At handoff, kala best-effort
-// merges fresher foreign goal/next/done/notes/neg into .kala/state.yaml and
-// names the foreign file in the inject so the agent converges on .kala only.
-const FOREIGN_INSTRUCTION_FILES = [
+// dynamic: scan repo instruction files for root-level state-file references,
+// plus a .session_state.yaml|.json fallback. At post-exit / init / handoff
+// seams (never on the runAgent critical path), kala best-effort absorbs
+// fresher external goal/next/done/notes/neg into .kala/state.yaml and names
+// the external file in the inject so the next CLI converges on .kala only.
+const EXTERNAL_INSTRUCTION_FILES = [
   'CLAUDE.md', 'AGENTS.md', 'GEMINI.md', '.cursorrules',
   '.claude/CLAUDE.md', '.claude/CLAUDE.local.md', '.cursor/rules',
 ];
-const FOREIGN_SCAN_CAP = 512 * 1024;
+const EXTERNAL_SCAN_CAP = 512 * 1024;
 // Only names that plausibly track handoff/session state — keeps a project's
 // own config.yaml / package.json out of the "other state mechanism" set.
-const FOREIGN_STATE_NAME_RE = /state|session|handoff/i;
+const EXTERNAL_STATE_NAME_RE = /state|session|handoff/i;
 /** Root-level `<basename>.(yaml|yml|json)` reference. Lookbehind rejects the
  *  basename of a qualified path (`.kala/state.yaml` → our own file). */
-const FOREIGN_STATE_REF_RE = /(?<![/\w])([A-Za-z0-9_.-]+)\.(?:yaml|yml|json)\b/gi;
+const EXTERNAL_STATE_REF_RE = /(?<![/\w])([A-Za-z0-9_.-]+)\.(?:yaml|yml|json)\b/gi;
 
 function existsAsFile(p: string): boolean {
   try { return fs.lstatSync(p).isFile(); } catch { return false; }
 }
 
-/** Returns root-level, kala-foreign state files that exist in `repoDir`
+/** Returns root-level, kala-external state files that exist in `repoDir`
  *  (empty = clean). Detection is dynamic: it reads the repo's instruction
  *  files for state-file references, so a repo's own standing order (e.g. a
  *  global CLAUDE.md) names its file without kala hardcoding it. */
-export function foreignStateFiles(repoDir: string): string[] {
+export function externalStateFiles(repoDir: string): string[] {
   const found = new Set<string>();
   const addIfStateFile = (candidate: string): void => {
     if (candidate.includes('/')) return; // only repo-root files
-    if (!FOREIGN_STATE_NAME_RE.test(candidate)) return;
+    if (!EXTERNAL_STATE_NAME_RE.test(candidate)) return;
     if (existsAsFile(path.join(repoDir, candidate))) found.add(candidate);
   };
-  for (const rel of FOREIGN_INSTRUCTION_FILES) {
+  for (const rel of EXTERNAL_INSTRUCTION_FILES) {
     const full = path.join(repoDir, rel);
     if (!existsAsFile(full)) continue;
     let raw: string;
-    try { raw = fs.readFileSync(full, 'utf8').slice(0, FOREIGN_SCAN_CAP); } catch { continue; }
-    for (const m of raw.matchAll(FOREIGN_STATE_REF_RE)) addIfStateFile(m[0]);
+    try { raw = fs.readFileSync(full, 'utf8').slice(0, EXTERNAL_SCAN_CAP); } catch { continue; }
+    for (const m of raw.matchAll(EXTERNAL_STATE_REF_RE)) addIfStateFile(m[0]);
   }
   // Fallback for the common convention even when no instruction file names it.
   for (const cand of ['.session_state.yaml', '.session_state.json']) addIfStateFile(cand);
@@ -172,11 +173,11 @@ export function foreignStateFiles(repoDir: string): string[] {
 }
 
 /** One-line stderr notice when other state trackers coexist in this repo. */
-export function foreignStateNotice(files: string[]): string {
-  return `kalaga: other state management detected: ${files.join(', ')} — not kala-managed. Kala will merge its fresher goal/next/done into .kala/state.yaml at handoff, but to keep things clean disable it or move it into .kala/state.yaml (then maintain only .kala/state.yaml).`;
+export function externalStateNotice(files: string[]): string {
+  return `kalaga: external state detected: ${files.join(', ')} — not kala-managed. Kalaga absorbs fresher goal/next/done into .kala/state.yaml at handoff/init; maintain only .kala/state.yaml going forward.`;
 }
 
-interface ForeignSnapshot {
+interface ExternalSnapshot {
   file: string;
   ts: number;
   goal: string;
@@ -186,11 +187,11 @@ interface ForeignSnapshot {
   negative_constraints: string[];
 }
 
-/** Best-effort read of one foreign state file. Never throws; null on any
+/** Best-effort read of one external state file. Never throws; null on any
  *  problem (symlink, unreadable, not a handoff-style state file, too big).
  *  Values are trusted the same way `.kala/state.yaml` is: they enter the
  *  inject only through the existing sanitization path. */
-function readForeignSnapshot(repoDir: string, file: string): ForeignSnapshot | null {
+function readExternalSnapshot(repoDir: string, file: string): ExternalSnapshot | null {
   const p = path.join(repoDir, file);
   try {
     const st = fs.lstatSync(p);
@@ -211,30 +212,30 @@ function readForeignSnapshot(repoDir: string, file: string): ForeignSnapshot | n
   }
 }
 
-const FOREIGN_BLANK_GOAL = 'not captured';
-const FOREIGN_BLANK_NEXT = 'read the repo, then ask the user what to do';
+const EXTERNAL_BLANK_GOAL = 'not captured';
+const EXTERNAL_BLANK_NEXT = 'read the repo, then ask the user what to do';
 
-/** Best-effort, freshness-aware merge of any foreign state trackers into the
+/** Best-effort, freshness-aware merge of any external state trackers into the
  *  current `.kala/state.yaml` so a handoff carries the most accurate picture
  *  at that moment — kala cannot control other processes, but it can read
  *  what they left on disk. Rules:
- *  - blank/placeholder kala fields ← freshest foreign value
- *  - non-blank kala fields ← foreign value only if foreign is newer
+ *  - blank/placeholder kala fields ← freshest external value
+ *  - non-blank kala fields ← external value only if foreign is newer
  *  - done / negative_constraints ← union (newest-kept, capped)
  *  - kala-owned fields (status, owner, branch, modified_files, sessions) are
  *    never touched. Returns null when there is nothing to merge. */
-export function mergeForeignState(repoDir: string): { patch: Partial<HandoffState>; files: string[] } | null {
-  const files = foreignStateFiles(repoDir);
+export function mergeExternalState(repoDir: string): { patch: Partial<HandoffState>; files: string[] } | null {
+  const files = externalStateFiles(repoDir);
   if (!files.length) return null;
   const kala = loadState(repoDir);
   const kalaTs = kala ? Date.parse(kala.updated) || 0 : 0;
-  const kalaGoalBlank = !kala || !kala.goal.trim() || kala.goal.startsWith(FOREIGN_BLANK_GOAL) || kala.goal.trim().length < 8;
-  const kalaNextBlank = !kala || !kala.next_step.trim() || kala.next_step.trim() === FOREIGN_BLANK_NEXT;
+  const kalaGoalBlank = !kala || !kala.goal.trim() || kala.goal.startsWith(EXTERNAL_BLANK_GOAL) || kala.goal.trim().length < 8;
+  const kalaNextBlank = !kala || !kala.next_step.trim() || kala.next_step.trim() === EXTERNAL_BLANK_NEXT;
   const kalaNotesBlank = !kala || !kala.notes.trim();
 
   const snaps = files
-    .map((f) => ({ f, s: readForeignSnapshot(repoDir, f) }))
-    .filter((x): x is { f: string; s: ForeignSnapshot } => x.s !== null)
+    .map((f) => ({ f, s: readExternalSnapshot(repoDir, f) }))
+    .filter((x): x is { f: string; s: ExternalSnapshot } => x.s !== null)
     .sort((a, b) => b.s.ts - a.s.ts);
   if (!snaps.length) return null;
 

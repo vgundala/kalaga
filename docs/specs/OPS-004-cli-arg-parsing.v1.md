@@ -31,9 +31,9 @@
 | ID | Requirement |
 |----|-------------|
 | `C1` | Export pure `parseCliArgs(raw: string[]): ParsedCliArgs` in `src/util/cliargs.ts` returning `{ positionals: string[]; flags: Set<string>; flagValues: Map<string, string>; action: 'run' \| 'version' \| 'help' \| 'error' }`. |
-| `C2` | When `positionals[0] === 'state' && positionals.length === 2` (both `state` and `<field>` parsed), stop flag parsing for all remaining tokens (consuming at most one immediate leading `--` separator right after `<field>`). `kala state --help` still yields `action: 'help'`, whereas `kala state goal --help`, `kala state goal fix --quiet --force`, `kala state goal -- --quiet`, and `kala state goal fix -- crash` preserve payload tokens verbatim in `positionals` with `flags` empty. |
+| `C2` | When `positionals[0] === 'state' && positionals.length === 2` (both `state` and `<field>` parsed), stop flag parsing for all remaining tokens (consuming at most one immediate leading `--` separator right after `<field>`). *(Historical: protected `kala state <field> <payload>` while that command existed. OPS-006 removes public `kala state`; the `state`-scoped end-of-flags rule may remain in `parseCliArgs` as inert back-compat or be dropped — either is fine as long as unknown commands do not mutate state.)* |
 | `C3` | When `--` is encountered while flag parsing is active (on any command), stop flag parsing and push all subsequent tokens verbatim into `positionals` (e.g. `kala trust revoke -- --weird-dir`). |
-| `C4` | Replace all raw `process.argv.includes(...)` / `raw.includes(...)` flag checks in `src/index.ts` (`--assume-limit`, `--strict-state`, `--all`, `--force`) with module/scoped `parsed.flags.has(...)`. Preserve `K14` (`VALUE_FLAGS`: `--agent`, `--event`, `--agents` validation, exit `2` on unknown flags before payload/`--`, and `raw[0] === '_hook'` bypass). |
+| `C4` | Replace all raw `process.argv.includes(...)` / `raw.includes(...)` flag checks in `src/index.ts` with module/scoped `parsed.flags.has(...)`. Known boolean flags after OPS-006: `--assume-limit`, `--all`, `--force`, `--no-hooks` (`--strict-state` removed). Preserve `K14` (`VALUE_FLAGS`: `--agent`, `--event`, `--agents` validation, exit `2` on unknown flags before payload/`--`, and `raw[0] === '_hook'` bypass). |
 | `C5` | Add unit tests for `parseCliArgs` and CLI subprocess tests via `runKala` in `tests/run.ts` covering `C1`–`C4`; `npm test` and `npm run test:e2e:auto` pass cleanly with `<repo>/dist` absent afterward. |
 
 ---
@@ -42,3 +42,9 @@
 
 - **Files:** `src/util/cliargs.ts` (new), `src/index.ts`, `tests/run.ts`.
 - **Done when:** `C1`–`C5` are implemented cleanly, `npm test` and `npm run test:e2e:auto` pass with zero failures, and `docs/specs/INDEX.md` marks `OPS-004` `done`.
+
+---
+
+## 5. Amendment (OPS-006)
+
+`--strict-state` is removed from `KNOWN_FLAGS` / the public surface ([OPS-006](OPS-006-cli-surface-prune.v1.md)). Public `kala state` is removed; C2’s payload-preservation rule is historical. Unknown flags (including `--strict-state`) still exit `2`.

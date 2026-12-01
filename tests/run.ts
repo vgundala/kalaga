@@ -101,14 +101,14 @@ await test('AUDIT: handoff inject sanitizes owner (control chars stripped)', () 
   assert.ok(!inj.includes('\x00') && !inj.includes('\x1b'), 'no control chars from owner');
   assert.ok(inj.includes('Kalaga handoff from claude'), 'owner still shown');
 });
-await test('handoff inject carries foreign-state steering line when files coexist', () => {
+await test('handoff inject carries external-state steering line when files coexist', () => {
   const s = state.blankState('/tmp/x', null);
   s.goal = 'ship the CLI';
-  // no foreign files → no steering line
+  // no external files → no steering line
   assert.ok(!handoffInject(s, false, null, []).includes('also has'));
   // a coexisting state file → steering line present, names it, authoritative
   const inj = handoffInject(s, false, null, ['.session_state.yaml']);
-  assert.ok(inj.includes('.session_state.yaml'), 'names the foreign file');
+  assert.ok(inj.includes('.session_state.yaml'), 'names the external file');
   assert.ok(inj.includes('authoritative'), '.kala/state.yaml wins');
   assert.ok(inj.includes('maintain only .kala/state.yaml'), 'copy once, then stop');
 });
@@ -219,46 +219,46 @@ await test('atomic write → 0600, no temp left', () => {
   checkMode0600(path.join(r, '.kala', 'state.yaml'));
   assert.deepStrictEqual(fs.readdirSync(path.join(r, '.kala')).filter((f) => f.includes('.tmp')), []);
 });
-await test('foreignStateFiles: detects other handoff state at repo root', () => {
-  const r = path.join(ROOT, 'foreign-state');
+await test('externalStateFiles: detects other handoff state at repo root', () => {
+  const r = path.join(ROOT, 'external-state');
   fs.mkdirSync(r, { recursive: true });
   // clean → nothing
-  assert.deepStrictEqual(state.foreignStateFiles(r), []);
+  assert.deepStrictEqual(state.externalStateFiles(r), []);
   // a global-standing-order state file coexists (known convention)
   fs.writeFileSync(path.join(r, '.session_state.yaml'), 'goal: other\n');
-  assert.deepStrictEqual(state.foreignStateFiles(r), ['.session_state.yaml']);
-  const notice = state.foreignStateNotice(state.foreignStateFiles(r));
-  assert.ok(notice.includes('.session_state.yaml'), 'names the colliding file');
+  assert.deepStrictEqual(state.externalStateFiles(r), ['.session_state.yaml']);
+  const notice = state.externalStateNotice(state.externalStateFiles(r));
+  assert.ok(notice.includes('.session_state.yaml'), 'names the external file');
   assert.ok(notice.includes('.kala/state.yaml'), 'states which file wins');
 });
-await test('foreignStateFiles: dynamic detection from CLAUDE.md, no false positives', () => {
-  const r = path.join(ROOT, 'foreign-dynamic');
+await test('externalStateFiles: dynamic detection from CLAUDE.md, no false positives', () => {
+  const r = path.join(ROOT, 'external-dynamic');
   fs.mkdirSync(r, { recursive: true });
   // a project config file that is NOT a state tracker → not flagged
   fs.writeFileSync(path.join(r, 'CLAUDE.md'), 'Config lives in config.yaml.\n');
   fs.writeFileSync(path.join(r, 'config.yaml'), 'a: b\n');
-  assert.deepStrictEqual(state.foreignStateFiles(r), []);
+  assert.deepStrictEqual(state.externalStateFiles(r), []);
   // an instruction file names a session-state file that exists → detected
   fs.writeFileSync(path.join(r, 'CLAUDE.md'), 'Maintain .session_state.yaml as you work.\n');
   fs.writeFileSync(path.join(r, '.session_state.yaml'), 'goal: x\n');
-  assert.deepStrictEqual(state.foreignStateFiles(r), ['.session_state.yaml']);
+  assert.deepStrictEqual(state.externalStateFiles(r), ['.session_state.yaml']);
   // a named file that does not exist → not flagged
   fs.rmSync(path.join(r, '.session_state.yaml'));
-  assert.deepStrictEqual(state.foreignStateFiles(r), []);
+  assert.deepStrictEqual(state.externalStateFiles(r), []);
   // .kala/state.yaml (our own file) is never reported
   fs.mkdirSync(path.join(r, '.kala'), { recursive: true });
   state.saveState(r, state.blankState(r, null));
   fs.writeFileSync(path.join(r, 'AGENTS.md'), 'Read .kala/state.yaml first.\n');
-  assert.deepStrictEqual(state.foreignStateFiles(r), []);
+  assert.deepStrictEqual(state.externalStateFiles(r), []);
 });
-await test('mergeForeignState: fills blank kala fields, respects freshness, unions lists', () => {
-  const r = path.join(ROOT, 'foreign-merge');
+await test('mergeExternalState: fills blank kala fields, respects freshness, unions lists', () => {
+  const r = path.join(ROOT, 'external-merge');
   fs.mkdirSync(r, { recursive: true });
-  // kala state is blank; foreign file is fresh with real content
+  // kala state is blank; external file is fresh with real content
   state.saveState(r, state.blankState(r, 'main'));
   fs.writeFileSync(path.join(r, '.session_state.yaml'),
     'goal: "ship the relay"\nnext_step: "wire the picker"\nnotes: "halfway there"\ndone:\n  - landed auth\nupdated: "2030-01-01T00:00:00.000Z"\n');
-  const m = state.mergeForeignState(r);
+  const m = state.mergeExternalState(r);
   assert.ok(m, 'produces a merge');
   assert.strictEqual(m.patch.goal, 'ship the relay');
   assert.strictEqual(m.patch.next_step, 'wire the picker');
@@ -267,24 +267,24 @@ await test('mergeForeignState: fills blank kala fields, respects freshness, unio
   state.mergeState(r, m.patch, 'tailer');
   assert.strictEqual(state.loadState(r)?.goal, 'ship the relay');
 
-  // kala now has its own NEWER goal (updated after foreign's 2030 stamp) →
-  // the older foreign value must not clobber it
+  // kala now has its own NEWER goal (updated after external's 2030 stamp) →
+  // the older external value must not clobber it
   const cur = state.loadState(r)!;
   cur.goal = 'the newer kala goal';
   state.saveState(r, { ...cur, updated: '2031-01-01T00:00:00.000Z' });
-  const m2 = state.mergeForeignState(r);
+  const m2 = state.mergeExternalState(r);
   assert.ok(!m2 || m2.patch.goal !== 'ship the relay', 'newer kala goal preserved');
 
-  // done union: kala bullets + a new foreign bullet, deduped against kala
+  // done union: kala bullets + a new external bullet, deduped against kala
   const c3 = state.loadState(r)!;
   state.saveState(r, { ...c3, done: ['landed auth', 'wired picker'] });
   fs.writeFileSync(path.join(r, '.session_state.yaml'),
-    'goal: "ship the relay"\nnext_step: "wire the picker"\ndone:\n  - landed auth\n  - fresh foreign bullet\nupdated: "2030-01-01T00:00:00.000Z"\n');
-  const m3 = state.mergeForeignState(r);
+    'goal: "ship the relay"\nnext_step: "wire the picker"\ndone:\n  - landed auth\n  - fresh external bullet\nupdated: "2030-01-01T00:00:00.000Z"\n');
+  const m3 = state.mergeExternalState(r);
   assert.ok(m3?.patch.done, 'done patch present');
   assert.ok(m3.patch.done!.includes('landed auth'), 'kala bullet kept');
   assert.ok(m3.patch.done!.includes('wired picker'), 'kala bullet kept 2');
-  assert.ok(m3.patch.done!.includes('fresh foreign bullet'), 'foreign bullet added once');
+  assert.ok(m3.patch.done!.includes('fresh external bullet'), 'external bullet added once');
   assert.strictEqual(m3.patch.done!.filter((d) => d === 'landed auth').length, 1, 'deduped');
 });
 
@@ -889,7 +889,7 @@ await test('help: agy session ids from antigravity-cli (not "not captured")', ()
   assert.doesNotMatch(out.stdout, /agy session ids are not/i);
   assert.match(out.stdout, /agy tokens stay unset/i);
 });
-await test('empty kala state goal prints and does not wipe', () => {
+await test('OPS-006: kala state is removed and does not mutate handoff state', () => {
   const cwd = path.join(ROOT, 'goal-keep');
   fs.mkdirSync(cwd);
   const s = state.blankState(cwd, null);
@@ -897,10 +897,10 @@ await test('empty kala state goal prints and does not wipe', () => {
   s.next_step = 'stay';
   state.saveState(cwd, s);
   const before = fs.readFileSync(path.join(cwd, '.kala', 'state.yaml'), 'utf8');
-  const out = runKala(['state', 'goal'], cwd);
-  assert.strictEqual(out.status, 0, out.stderr);
-  assert.ok(out.stdout.includes('keep me please'));
+  const out = runKala(['state', 'goal', 'overwrite me'], cwd);
+  assert.notStrictEqual(out.status, 0, 'kala state must not succeed');
   assert.strictEqual(fs.readFileSync(path.join(cwd, '.kala', 'state.yaml'), 'utf8'), before);
+  assert.ok(!state.blankState(cwd, null).goal.includes('kala state'), 'blank goal must not push kala state');
 });
 await test('kala status strips ANSI, C1, and bidi from state fields', () => {
   const cwd = path.join(ROOT, 'ansi-repo');
@@ -2210,7 +2210,7 @@ await test('GTM-3: agy metadataOnlyStore flag + non-matching log recover hints -
   assert.match(out.stderr, /--assume-limit/);
 });
 
-await test('GTM-4: resolveRepoDir finds git root from subdirectory & kala state reads root state', () => {
+await test('GTM-4: resolveRepoDir finds git root from subdirectory & status reads root state', () => {
   const r = path.join(ROOT, 'gtm4-gitroot');
   const sub = path.join(r, 'apps', 'web');
   fs.mkdirSync(sub, { recursive: true });
@@ -2220,7 +2220,7 @@ await test('GTM-4: resolveRepoDir finds git root from subdirectory & kala state 
   state.saveState(r, st);
 
   assert.strictEqual(gitmod.resolveRepoDir(sub), fs.realpathSync.native(r));
-  const out = runKala(['state', 'goal'], sub);
+  const out = runKala(['status'], sub);
   assert.strictEqual(out.status, 0, out.stderr);
   assert.match(out.stdout, /root canonical goal/);
   assert.strictEqual(fs.existsSync(path.join(sub, '.kala')), false);
@@ -2306,26 +2306,23 @@ await test('C1–C3: parseCliArgs handles state payloads, -- separator, and flag
   assert.strictEqual(parseCliArgs(['hooks', 'install', '--agents', '--force']).action, 'error');
 });
 
-await test('C4/C5: CLI kala state preserves flag-like payload tokens without flag side effects', () => {
+await test('C4/C5 + OPS-006: unknown commands/flags exit without mutating state; -- separator still works', () => {
   const r = path.join(ROOT, 'ops004-cli-state');
   fs.mkdirSync(r, { recursive: true });
-  state.saveState(r, state.blankState(r, 'main'));
+  const blank = state.blankState(r, 'main');
+  blank.goal = 'untouched goal';
+  state.saveState(r, blank);
 
-  const setHelp = runKala(['state', 'goal', '--help'], r);
-  assert.strictEqual(setHelp.status, 0, setHelp.stderr);
-  assert.strictEqual(state.loadState(r)?.goal, '--help');
+  const gone = runKala(['state', 'goal', 'fix', '--quiet', '--assume-limit'], r);
+  assert.notStrictEqual(gone.status, 0);
+  assert.strictEqual(state.loadState(r)?.goal, 'untouched goal');
 
-  const setFlags = runKala(['state', 'goal', 'fix', '--quiet', '--assume-limit'], r);
-  assert.strictEqual(setFlags.status, 0, setFlags.stderr);
-  assert.strictEqual(state.loadState(r)?.goal, 'fix --quiet --assume-limit');
+  const unknown = runKala(['switch', '--strict-state', 'cursor'], r);
+  assert.strictEqual(unknown.status, 2);
 
-  const setSep = runKala(['state', 'goal', '--', '--quiet'], r);
-  assert.strictEqual(setSep.status, 0, setSep.stderr);
-  assert.strictEqual(state.loadState(r)?.goal, '--quiet');
-
-  const stateHelp = runKala(['state', '--help'], r);
-  assert.strictEqual(stateHelp.status, 0, stateHelp.stderr);
-  assert.match(stateHelp.stdout, /kalaga — local handoff/);
+  const sep = parseCliArgs(['trust', 'revoke', '--', '--weird-dir']);
+  assert.strictEqual(sep.action, 'run');
+  assert.deepStrictEqual(sep.positionals, ['trust', 'revoke', '--weird-dir']);
 });
 
 section('FEAT-003 v2: handoff state & live-ask hardening (H12–H17)');

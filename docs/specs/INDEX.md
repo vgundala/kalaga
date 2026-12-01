@@ -23,6 +23,10 @@ Certification records (pass / waive evidence) live under
 | FEAT-004 | [v1](FEAT-004-continuous-checkpointing.v1.md) | Continuous checkpointing via agent lifecycle hooks | `superseded` |
 | FEAT-004 | [v2](FEAT-004-continuous-checkpointing.v2.md) | Continuous checkpointing via agent lifecycle hooks (review fixes) | `done` |
 | FEAT-004 | [v3](FEAT-004-continuous-checkpointing.v3.md) | Cursor and Grok hooks + cross-vendor deduplication | `done` |
+| FEAT-005 | [v1](FEAT-005-codex-adapter.v1.md) | OpenAI Codex CLI adapter | `done` (`CERT-010`) |
+| FEAT-009 | [v1](FEAT-009-external-state.v1.md) | External state detect + absorb + steer | `done` (`CERT-011`) |
+| FEAT-010 | [v1](FEAT-010-auto-gitignore.v1.md) | Auto-manage `.gitignore` | `done` (`CERT-012`) |
+| OPS-006 | [v1](OPS-006-cli-surface-prune.v1.md) | CLI surface prune (extractor-only public surface) | `done` (`CERT-013`) |
 
 Certify evidence: [`history/README.md`](history/README.md).
 
@@ -34,6 +38,7 @@ Certify evidence: [`history/README.md`](history/README.md).
 | Pluggable vendor adapters & `kala doctor` (`ARCH-002`) | Isolate per-CLI store/hook schemas |
 | Gemini CLI (`gemini`) adapter | Future backlog (Enterprise Gemini Code Assist / API key users; individual tiers use `agy`) |
 | Live-ask prompt polish | Only if live-ask often returns junk |
+| `kala init --wire-docs` | Horizon 3 — append `.kala/state.yaml` standing order to consumer `AGENTS.md` / `CLAUDE.md` |
 
 ## Status legend
 

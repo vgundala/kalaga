@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **FEAT-005 Codex adapter:** First-class `codex` agent (launch, resume, ledger, trap, live-ask, `.codex/hooks.json` hooks).
+- **FEAT-009 External state:** Repo-only detect/absorb/steer for coexisting session-state files; rename `foreign*` → `external*`; absorb off the `runAgent` critical path.
+- **FEAT-010 Auto `.gitignore`:** `ensureGitignored` creates/appends `.kala/` and hook paths on `init` / `hooks install`.
+- **OPS-006 CLI prune:** Remove public `kala state`; confirm removal of `kala why` / `kala agents` / `--strict-state`; standing orders no longer push goal-setting through Kalaga.
+
 ## 0.8.2 — 2026-11-29
 
 Native Windows + macOS cross-platform parity, dynamic agent allowlist, 3-OS CI matrix, and `ROADMAP.md` (serial role-based multi-CLI orchestration & dual-control workflows).

@@ -87,9 +87,6 @@ kala run <agent>                   Interactive session; post-exit handoff
 kala recover                       Trap after a limit when the agent was launched outside kala
 kala switch <agent>                Hand off now
 kala resume [agent]                Reopen a captured session by id (default: owner)
-kala state                         Print the handoff state as JSON
-kala state goal|next|note|neg|done [text]
-                                   Set that field, or print it when text is omitted
 kala trust [status|revoke <path>|revoke --all]
                                    Manage Kalaga path trust grants
 kala hooks install [--agents claude,agy,cursor,grok,codex]
@@ -103,16 +100,16 @@ kala --version                     Print the version (-v works too)
 
 ### CLI surface — deliberately small
 
-The surface is kept to what the handoff loop actually needs. Everything a command used to answer, `status` or the picker answers instead:
+Kalaga is an orchestrator / extractor: it launches CLIs and keeps `.kala/state.yaml` current via hooks, live-ask, and external-state absorb. It does not author your project goal — that belongs to the coding CLI you choose.
 
 | Kept | Role |
 |------|------|
 | `kala` / `run` / `switch` / `resume` | The launch and handoff verbs (`resume` reopens a captured session id) |
-| `init` / `status` / `state` | Create, inspect, and edit the handoff contract |
+| `init` / `status` | Bootstrap + headroom / handoff summary |
 | `recover` | Trap after a limit hit when the agent ran outside kala |
-| `hooks` / `trust` | Checkpoint hooks and path-trust grants (functional requirements, not convenience) |
+| `hooks` / `trust` | Checkpoint hooks and path-trust grants |
 
-Removed over time as redundant: `kala why` (dry-run taker ranking — the picker already shows it), `kala agents` (roster — `status` already lists installed agents with headroom), `--strict-state` (thin-state refusal — the warning fires without the flag). If a new command doesn't replace something `status` or the picker already answers, it shouldn't exist.
+Removed as redundant or product-misaligned: `kala why`, `kala agents`, `kala state`, `--strict-state`. If a new command doesn't replace something `status` or the picker already answers — or starts authoring project goals through Kalaga — it shouldn't exist.
 
 ### Post-exit behavior
 
@@ -131,7 +128,7 @@ a limit assumption nobody saw.
 
 ## Handoff protocol
 
-`.kala/state.yaml` is the contract between agents. Kalaga instructs every launched agent to keep it current before stopping.
+`.kala/state.yaml` is the contract between agents. Kalaga extracts progress into it (hooks during a session, live-ask at handoff seams, absorb from any coexisting repo session-state file) and instructs every launched agent to keep it current from the work they just did.
 
 | Field | Purpose |
 |-------|---------|
@@ -153,7 +150,7 @@ a limit assumption nobody saw.
 
 **Headroom:** `kala status` labels Claude, Grok, and Codex `[logged]` (usage recorded in the local store for the current repo only; Claude, Grok, and Codex count fresh non-cached tokens from the last 5 hours — not account-wide or web/mobile usage). Cursor is `[est.]`. agy shows no token spend (no public usage API); its conversation id is still captured for resume and live-ask when present. These are not the vendor’s remaining balance.
 
-Add `.kala/` to `.gitignore`. Never store secrets in handoff state.
+`kala init` and `kala hooks install` auto-create or append `.gitignore` entries for `.kala/` and machine-local hook configs. Never store secrets in handoff state.
 
 ## Known vendor seams
 

@@ -15,6 +15,10 @@ the product.
 | [CERT-007](CERT-007-ops002-v1.v1.md) | OPS-002 v1 |
 | [CERT-008](CERT-008-feat004-v2.v1.md) | FEAT-004 v2 |
 | [CERT-009](CERT-009-feat004-v3.v1.md) | FEAT-004 v3 |
+| [CERT-010](CERT-010-feat005-v1.v1.md) | FEAT-005 v1 |
+| [CERT-011](CERT-011-feat009-v1.v1.md) | FEAT-009 v1 |
+| [CERT-012](CERT-012-feat010-v1.v1.md) | FEAT-010 v1 |
+| [CERT-013](CERT-013-ops006-v1.v1.md) | OPS-006 v1 |
 | [CERT-TEMPLATE](CERT-TEMPLATE.md) | Template for future maintainer use |
 
 Superseded early share-readiness spec: [OPS-001 v1](OPS-001-share-readiness.v1.md).

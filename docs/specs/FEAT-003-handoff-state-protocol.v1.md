@@ -1,5 +1,7 @@
 # FEAT-003 — Handoff State Protocol + Seam Enrichment
 
+> **Amendment (2026-12-01):** Public `kala state` and `--strict-state` are superseded by [OPS-006](OPS-006-cli-surface-prune.v1.md). Prefer [FEAT-003 v2](FEAT-003-handoff-state-protocol.v2.md) for live-ask hardening. This v1 text is retained as historical contract.
+
 | Field | Value |
 |-------|-------|
 | **ID** | FEAT-003 |
