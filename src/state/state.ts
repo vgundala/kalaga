@@ -220,7 +220,7 @@ const EXTERNAL_BLANK_NEXT = 'read the repo, then ask the user what to do';
  *  at that moment — kala cannot control other processes, but it can read
  *  what they left on disk. Rules:
  *  - blank/placeholder kala fields ← freshest external value
- *  - non-blank kala fields ← external value only if foreign is newer
+ *  - non-blank kala fields ← external value only if external is newer
  *  - done / negative_constraints ← union (newest-kept, capped)
  *  - kala-owned fields (status, owner, branch, modified_files, sessions) are
  *    never touched. Returns null when there is nothing to merge. */
@@ -229,7 +229,7 @@ export function mergeExternalState(repoDir: string): { patch: Partial<HandoffSta
   if (!files.length) return null;
   const kala = loadState(repoDir);
   const kalaTs = kala ? Date.parse(kala.updated) || 0 : 0;
-  const kalaGoalBlank = !kala || !kala.goal.trim() || kala.goal.startsWith(EXTERNAL_BLANK_GOAL) || kala.goal.trim().length < 8;
+  const kalaGoalBlank = !kala || !kala.goal.trim() || kala.goal.startsWith(EXTERNAL_BLANK_GOAL);
   const kalaNextBlank = !kala || !kala.next_step.trim() || kala.next_step.trim() === EXTERNAL_BLANK_NEXT;
   const kalaNotesBlank = !kala || !kala.notes.trim();
 

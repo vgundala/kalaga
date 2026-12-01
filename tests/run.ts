@@ -286,6 +286,29 @@ await test('mergeExternalState: fills blank kala fields, respects freshness, uni
   assert.ok(m3.patch.done!.includes('wired picker'), 'kala bullet kept 2');
   assert.ok(m3.patch.done!.includes('fresh external bullet'), 'external bullet added once');
   assert.strictEqual(m3.patch.done!.filter((d) => d === 'landed auth').length, 1, 'deduped');
+
+  // a short but real goal is not a placeholder — older external must not replace it
+  const c4 = state.loadState(r)!;
+  state.saveState(r, { ...c4, goal: 'ship it', updated: '2031-06-01T00:00:00.000Z' });
+  fs.writeFileSync(path.join(r, '.session_state.yaml'),
+    'goal: "older external goal"\nupdated: "2020-01-01T00:00:00.000Z"\n');
+  const m4 = state.mergeExternalState(r);
+  assert.ok(!m4 || m4.patch.goal !== 'older external goal', 'short non-blank goal kept');
+});
+await test('ensureGitignored: check-ignore hit is ok; symlink is none', () => {
+  const r = path.join(ROOT, 'gi-check-ignore');
+  fs.mkdirSync(r);
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r });
+  fs.writeFileSync(path.join(r, '.gitignore'), '.kala\n');
+  assert.strictEqual(gitmod.ensureGitignored(r, ['.kala/']), 'ok');
+  assert.strictEqual(fs.readFileSync(path.join(r, '.gitignore'), 'utf8'), '.kala\n');
+
+  const s = path.join(ROOT, 'gi-symlink');
+  fs.mkdirSync(s);
+  fs.writeFileSync(path.join(s, 'real-gi'), '# keep\n');
+  fs.symlinkSync(path.join(s, 'real-gi'), path.join(s, '.gitignore'));
+  assert.strictEqual(gitmod.ensureGitignored(s, ['.kala/']), 'none');
+  assert.strictEqual(fs.readFileSync(path.join(s, 'real-gi'), 'utf8'), '# keep\n');
 });
 
 section('trust grants (T2/T3/T8 + W1 prune)');

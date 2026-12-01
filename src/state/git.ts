@@ -21,6 +21,20 @@ export function resolveRepoDir(cwd: string = process.cwd()): string {
   }
 }
 
+/** `git check-ignore -q` exits 0 with empty stdout when a path is ignored.
+ *  The shared `git()` helper treats empty stdout as null, so it cannot
+ *  answer this question. */
+function pathIsCheckIgnored(repoDir: string, rel: string): boolean {
+  try {
+    execFileSync('git', ['-C', repoDir, 'check-ignore', '-q', rel], {
+      stdio: 'ignore', timeout: 2000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function git(repoDir: string, args: string[]): string | null {
   try {
     // Trailing newlines only. Leading spaces are porcelain status columns
@@ -86,7 +100,7 @@ export function ensureGitignored(repoDir: string, patterns: string[]): 'created'
   const isRepo = git(repoDir, ['rev-parse', '--is-inside-work-tree']) === 'true';
   const missing = patterns.filter((p) => {
     if (have.has(p)) return false;
-    if (isRepo && git(repoDir, ['check-ignore', '-q', p]) !== null) return false;
+    if (isRepo && pathIsCheckIgnored(repoDir, p)) return false;
     return true;
   });
   if (!missing.length) return 'ok';
