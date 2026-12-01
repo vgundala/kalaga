@@ -70,6 +70,36 @@ export function modifiedFiles(repoDir: string): string[] {
   return parsePorcelainZ(raw);
 }
 
+/** Make sure `patterns` are gitignored. Creates `.gitignore` when absent
+ *  (pre-`git init` it is absorbed into the repo later), appends missing
+ *  entries otherwise. Never touches a symlinked `.gitignore`. Returns
+ *  'created' | 'appended' | 'ok' | 'none' (none = could not update). */
+export function ensureGitignored(repoDir: string, patterns: string[]): 'created' | 'appended' | 'ok' | 'none' {
+  const giPath = path.join(repoDir, '.gitignore');
+  let existing = '';
+  try {
+    const st = fs.lstatSync(giPath);
+    if (st.isSymbolicLink() || !st.isFile()) return 'none';
+    existing = fs.readFileSync(giPath, 'utf8');
+  } catch { /* no .gitignore yet */ }
+  const have = new Set(existing.split('\n').map((l) => l.trim()).filter(Boolean));
+  const isRepo = git(repoDir, ['rev-parse', '--is-inside-work-tree']) === 'true';
+  const missing = patterns.filter((p) => {
+    if (have.has(p)) return false;
+    if (isRepo && git(repoDir, ['check-ignore', '-q', p]) !== null) return false;
+    return true;
+  });
+  if (!missing.length) return 'ok';
+  const header = existing ? '' : '# kalaga: machine-local state + checkpoint hooks\n';
+  const sep = existing && !existing.endsWith('\n') ? '\n' : (existing ? '' : '');
+  try {
+    fs.writeFileSync(giPath, header + existing + sep + missing.join('\n') + '\n', { mode: 0o644 });
+    return existing ? 'appended' : 'created';
+  } catch {
+    return 'none';
+  }
+}
+
 /** A one-line "where things stand" derived from git, used to seed the state
  *  when no agent has written anything yet. */
 export function gitSummary(repoDir: string): string {

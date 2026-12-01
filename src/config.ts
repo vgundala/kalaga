@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 
-export type AgentKey = 'agy' | 'cursor' | 'grok' | 'claude';
+export type AgentKey = 'agy' | 'cursor' | 'grok' | 'claude' | 'codex';
 
 export interface AgentConfig {
   key: AgentKey;
@@ -18,6 +18,9 @@ export interface AgentConfig {
   headless: string[];
   /** FEAT-002 R6: flags that take a session id (before the id). */
   resumeByIdPrefix: string[];
+  /** Optional headless resume prefix when non-interactive resume differs from
+   *  interactive resume (e.g. `codex exec resume <id>`). */
+  headlessResumePrefix?: string[];
   /** Flags to skip the per-directory "trust this workspace" prompt. */
   trustFlags: string[];
   /** Per-usage-window ceiling in tokens, for the headroom/freshness estimate. */
@@ -44,6 +47,7 @@ const LIMIT_PATTERNS = [
   'out of credits',
   '\\brate[ -]?limit(?:ed| exceeded| reached)\\b',
   '\\brate_limit_(?:error|exceeded)\\b',
+  '\\b(?:usage_limit_exceeded|usageLimitExceeded|rateLimitExceeded|sessionBudgetExceeded|apiKeySpendLimitExceeded|projectSpendLimitExceeded|organizationSpendLimitExceeded)\\b',
   'limit reached',
   'spending limit',
   'session limit',
@@ -99,9 +103,21 @@ export const AGENTS: Record<AgentKey, AgentConfig> = {
     limitPatterns: [...LIMIT_PATTERNS],
     store: { kind: 'jsonl' },
   },
+  codex: {
+    key: 'codex',
+    interactive: ['codex'],
+    promptPrefix: '',
+    trustFlags: ['--trust'],
+    headless: ['exec', '--sandbox', 'read-only'],
+    resumeByIdPrefix: ['resume'],
+    headlessResumePrefix: ['exec', '--sandbox', 'read-only', 'resume'],
+    ceiling: 250_000,
+    limitPatterns: [...LIMIT_PATTERNS],
+    store: { kind: 'sqlite' },
+  },
 };
 
-export const AGENT_ORDER: AgentKey[] = ['agy', 'cursor', 'grok', 'claude'];
+export const AGENT_ORDER: AgentKey[] = ['agy', 'cursor', 'grok', 'claude', 'codex'];
 
 // Tokens remaining before the bottom bar starts warning.
 export const WARN_THRESHOLD = 15_000;

@@ -15,6 +15,7 @@ import { isValidSessionId } from './util/sessionid.ts';
 
 const CLAUDE_WINDOW_MS = 5 * 60 * 60 * 1000;
 const GROK_WINDOW_MS = 5 * 60 * 60 * 1000;
+const CODEX_WINDOW_MS = 5 * 60 * 60 * 1000;
 const CURSOR_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 function inWindow(ts: number, windowMs: number, now = Date.now()): boolean {
@@ -305,11 +306,164 @@ function agyUsage(repoDir: string): { tokens: number; lastUsed: number | null; s
   };
 }
 
+// ---------- codex: exact from ~/.codex/state_*.sqlite + rollout JSONL ----------
+export function codexHome(home = os.homedir()): string {
+  const env = process.env.CODEX_HOME?.trim();
+  return env ? path.resolve(env) : path.join(home, '.codex');
+}
+
+function findCodexStateDb(root: string): string | null {
+  try {
+    const files = fs.readdirSync(root).filter((f) => /^state_\d+\.sqlite$/.test(f));
+    if (!files.length) return null;
+    files.sort((a, b) => {
+      const na = parseInt(a.replace(/\D+/g, ''), 10) || 0;
+      const nb = parseInt(b.replace(/\D+/g, ''), 10) || 0;
+      return nb - na;
+    });
+    return path.join(root, files[0]);
+  } catch {
+    return null;
+  }
+}
+
+function findCodexRolloutFiles(sessionsDir: string, cap = 200): string[] {
+  const out: { file: string; mtime: number }[] = [];
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 4 || out.length >= cap) return;
+    let entries: fs.Dirent[];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (out.length >= cap) break;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full, depth + 1);
+      else if (e.isFile() && e.name.endsWith('.jsonl')) {
+        try { out.push({ file: full, mtime: fs.statSync(full).mtimeMs }); } catch { /* ignore */ }
+      }
+    }
+  };
+  walk(sessionsDir, 0);
+  out.sort((a, b) => b.mtime - a.mtime);
+  return out.map((x) => x.file);
+}
+
+export interface CodexThreadHit {
+  sid: string | null;
+  lastUsed: number | null;
+  rolloutPath: string | null;
+  dbTokens: number;
+}
+
+export async function codexSessionHint(repoDir: string, home = os.homedir()): Promise<CodexThreadHit> {
+  const root = codexHome(home);
+  const variants = repoPathVariants(repoDir);
+  const dbPath = findCodexStateDb(root);
+  if (dbPath) {
+    try {
+      const { ignoreSqliteExperimentalWarning } = await import('./util/sqlitewarn.ts');
+      ignoreSqliteExperimentalWarning();
+      const { DatabaseSync } = await import('node:sqlite');
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      const placeholders = variants.map(() => '?').join(', ');
+      const row = db.prepare(
+        `select id, updated_at, updated_at_ms, rollout_path, tokens_used from threads where cwd in (${placeholders}) order by updated_at desc limit 1`,
+      ).get(...variants) as {
+        id?: unknown;
+        updated_at?: unknown;
+        updated_at_ms?: unknown;
+        rollout_path?: unknown;
+        tokens_used?: unknown;
+      } | undefined;
+      db.close();
+      if (row?.id && typeof row.id === 'string' && isValidSessionId(row.id)) {
+        const lastUsed = normalizeEpochMs(row.updated_at_ms ?? row.updated_at) ?? Date.now();
+        const rolloutPath = typeof row.rollout_path === 'string' && row.rollout_path.trim() ? row.rollout_path.trim() : null;
+        const dbTokens = typeof row.tokens_used === 'number' && Number.isFinite(row.tokens_used) && row.tokens_used > 0
+          ? Math.round(row.tokens_used)
+          : 0;
+        return { sid: row.id, lastUsed, rolloutPath, dbTokens };
+      }
+    } catch { /* fall back to rollout JSONL scan */ }
+  }
+
+  // Fallback: inspect recent rollout JSONLs under ~/.codex/sessions/
+  const files = findCodexRolloutFiles(path.join(root, 'sessions'));
+  for (const full of files) {
+    try {
+      const head = tailBytes(full, 64 * 1024);
+      const firstLine = head.split('\n').find((l) => l.trim().startsWith('{'));
+      if (!firstLine) continue;
+      const j = JSON.parse(firstLine) as { type?: string; payload?: Record<string, unknown> };
+      const pl = j.payload ?? (j as unknown as Record<string, unknown>);
+      const cwd = typeof pl.cwd === 'string' ? pl.cwd : null;
+      if (!cwd || !variants.includes(cwd)) continue;
+      const rawId = typeof pl.session_id === 'string' ? pl.session_id : (typeof pl.id === 'string' ? pl.id : null);
+      if (!rawId || !isValidSessionId(rawId)) continue;
+      const mtime = fs.statSync(full).mtimeMs;
+      return { sid: rawId, lastUsed: mtime || null, rolloutPath: full, dbTokens: 0 };
+    } catch { /* ignore */ }
+  }
+  return { sid: null, lastUsed: null, rolloutPath: null, dbTokens: 0 };
+}
+
+function codexFreshTokensFromRollout(rolloutPath: string, now = Date.now()): number | null {
+  try {
+    if (!fs.statSync(rolloutPath).isFile()) return null;
+    const fileMtime = fs.statSync(rolloutPath).mtimeMs;
+    const lines = tailBytes(rolloutPath, USAGE_MAX_BYTES).split('\n');
+    let sum = 0;
+    let sawRecord = false;
+    for (const line of lines) {
+      if (!line.includes('"token_usage_record"')) continue;
+      try {
+        const j = JSON.parse(line) as { timestamp?: unknown; type?: string; payload?: Record<string, unknown> };
+        if (j.type !== 'token_usage_record' || !j.payload || typeof j.payload !== 'object') continue;
+        sawRecord = true;
+        const ts = normalizeEpochMs(j.timestamp) ?? fileMtime;
+        if (!inWindow(ts, CODEX_WINDOW_MS, now)) continue;
+        const u = j.payload.usage as Record<string, unknown> | undefined;
+        if (!u || typeof u !== 'object') continue;
+        const cached = typeof u.cached_input_tokens === 'number' ? u.cached_input_tokens : 0;
+        const input = typeof u.input_tokens === 'number' ? u.input_tokens : 0;
+        const output = typeof u.output_tokens === 'number' ? u.output_tokens : 0;
+        const cacheWrite = typeof u.cache_write_input_tokens === 'number' ? u.cache_write_input_tokens : 0;
+        sum += Math.max(0, input - cached) + output + cacheWrite;
+      } catch { /* skip malformed line */ }
+    }
+    return sawRecord ? sum : null;
+  } catch {
+    return null;
+  }
+}
+
+async function codexUsage(repoDir: string): Promise<{ tokens: number; lastUsed: number | null; sessionHint: string | null }> {
+  const hint = await codexSessionHint(repoDir);
+  if (!hint.sid || !isValidSessionId(hint.sid)) {
+    return { tokens: 0, lastUsed: hint.lastUsed, sessionHint: null };
+  }
+  if (hint.lastUsed !== null && !inWindow(hint.lastUsed, CODEX_WINDOW_MS)) {
+    return { tokens: 0, lastUsed: hint.lastUsed, sessionHint: hint.sid };
+  }
+  let tokens = 0;
+  if (hint.rolloutPath) {
+    const rolloutTokens = codexFreshTokensFromRollout(hint.rolloutPath);
+    if (rolloutTokens !== null) {
+      tokens = rolloutTokens;
+    } else {
+      tokens = hint.dbTokens;
+    }
+  } else {
+    tokens = hint.dbTokens;
+  }
+  return { tokens, lastUsed: hint.lastUsed, sessionHint: hint.sid };
+}
+
 const TAILERS: Record<AgentKey, (repoDir: string) => Promise<{ tokens: number; lastUsed: number | null; sessionHint: string | null }> | { tokens: number; lastUsed: number | null; sessionHint: string | null }> = {
   claude: claudeUsage,
   grok: grokUsage,
   cursor: cursorUsage,
   agy: agyUsage,
+  codex: codexUsage,
 };
 
 export function exactFor(agent: AgentConfig): boolean {
@@ -322,6 +476,10 @@ export async function sessionHintFor(agent: AgentConfig, repoDir: string): Promi
   // SQLite / index lookups only — never spawn vendor usage CLIs just for an id.
   if (agent.key === 'grok') {
     const hint = await grokSessionHint(repoDir);
+    return hint.sid && isValidSessionId(hint.sid) ? hint.sid : null;
+  }
+  if (agent.key === 'codex') {
+    const hint = await codexSessionHint(repoDir);
     return hint.sid && isValidSessionId(hint.sid) ? hint.sid : null;
   }
   if (agent.key === 'agy') {

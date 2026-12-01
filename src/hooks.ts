@@ -10,9 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { agentFor, isInstalled, loadHookConfig } from './config.ts';
 import type { HookConfig } from './config.ts';
 import { loadHookState } from './hook.ts';
+import { ensureGitignored } from './state/git.ts';
 
-export type HookAgentKey = 'claude' | 'agy' | 'cursor' | 'grok';
-export const SUPPORTED_HOOK_AGENTS: HookAgentKey[] = ['claude', 'agy', 'cursor', 'grok'];
+export type HookAgentKey = 'claude' | 'agy' | 'cursor' | 'grok' | 'codex';
+export const SUPPORTED_HOOK_AGENTS: HookAgentKey[] = ['claude', 'agy', 'cursor', 'grok', 'codex'];
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -176,6 +177,13 @@ function cursorCommand(kalaBin: string, event: 'PostToolUse' | 'Stop'): string {
     return `"${process.execPath}" "${kalaBin}" _hook --agent cursor --event ${event}`;
   }
   return `${shellQuote(kalaBin)} _hook --agent cursor --event ${event}`;
+}
+
+function codexCommand(kalaBin: string, event: 'PostToolUse' | 'Stop'): string {
+  if (process.platform === 'win32') {
+    return `"${process.execPath}" "${kalaBin}" _hook --agent codex --event ${event}`;
+  }
+  return `${shellQuote(kalaBin)} _hook --agent codex --event ${event}`;
 }
 
 function grokHookHandler(kalaBin: string, event: 'PostToolUse' | 'Stop', cfg: HookConfig): Record<string, unknown> {
@@ -342,8 +350,17 @@ export function isPathGitignored(repoDir: string, relPath: string): boolean {
   return res.status === 0;
 }
 
-function warnIfNotGitignored(repoDir: string, relPath: string): boolean {
-  if (!isGitRepo(repoDir) || isPathGitignored(repoDir, relPath)) return false;
+/** Auto-ignore a machine-local hook file: create/append `.gitignore`
+ *  (pre-`git init` the file is absorbed into the repo later). True only when
+ *  it could not be handled (e.g. `.gitignore` is a symlink) and the user
+ *  still needs the manual warning. */
+function ensureHookGitignored(repoDir: string, relPath: string): boolean {
+  const how = ensureGitignored(repoDir, [relPath]);
+  if (how === 'created' || how === 'appended') {
+    console.error(`kalaga: added ${relPath} to .gitignore${how === 'created' ? ' (created)' : ''}`);
+    return false;
+  }
+  if (how === 'ok' || isPathGitignored(repoDir, relPath)) return false;
   console.error(`kalaga: warning — ${relPath} is not gitignored; add it to .gitignore or .git/info/exclude so machine-local paths are not committed.`);
   return true;
 }
@@ -385,7 +402,7 @@ function installAgyHooks(repoDir: string, kalaBin: string, cfg: HookConfig): { g
   };
 
   atomicWriteJson(repoDir, file, nextObj, mode, '.agents/hooks.json');
-  return { gitignoreWarning: warnIfNotGitignored(repoDir, '.agents/hooks.json') };
+  return { gitignoreWarning: ensureHookGitignored(repoDir, '.agents/hooks.json') };
 }
 
 function installCursorHooks(repoDir: string, kalaBin: string, cfg: HookConfig): { gitignoreWarning: boolean } {
@@ -428,7 +445,7 @@ function installCursorHooks(repoDir: string, kalaBin: string, cfg: HookConfig): 
     hooks: hooksObj,
   };
   atomicWriteJson(repoDir, file, nextObj, mode, '.cursor/hooks.json');
-  return { gitignoreWarning: warnIfNotGitignored(repoDir, '.cursor/hooks.json') };
+  return { gitignoreWarning: ensureHookGitignored(repoDir, '.cursor/hooks.json') };
 }
 
 function uninstallCursorHooks(repoDir: string): boolean {
@@ -512,7 +529,7 @@ function installGrokHooks(repoDir: string, kalaBin: string, cfg: HookConfig): { 
   const nextObj: Record<string, unknown> = { ...obj, hooks: hooksObj };
   atomicWriteJson(repoDir, file, nextObj, mode, GROK_HOOK_REL);
   console.error('kalaga: note — Grok skips project hooks until this folder is trusted (/hooks-trust in Grok).');
-  return { gitignoreWarning: warnIfNotGitignored(repoDir, GROK_HOOK_REL) };
+  return { gitignoreWarning: ensureHookGitignored(repoDir, GROK_HOOK_REL) };
 }
 
 function uninstallGrokHooks(repoDir: string): boolean {
@@ -546,6 +563,88 @@ function uninstallGrokHooks(repoDir: string): boolean {
   return true;
 }
 
+const CODEX_HOOK_REL = '.codex/hooks.json';
+
+function installCodexHooks(repoDir: string, kalaBin: string, cfg: HookConfig): { gitignoreWarning: boolean } {
+  const file = path.join(repoDir, '.codex', 'hooks.json');
+  const { obj, mode } = readJsonObjectSafe(repoDir, file, CODEX_HOOK_REL);
+
+  let hooksObj: Record<string, unknown>;
+  if (obj.hooks === undefined) {
+    hooksObj = {};
+  } else if (isPlainObject(obj.hooks)) {
+    hooksObj = { ...obj.hooks };
+  } else {
+    throw new Error(`cannot merge ${CODEX_HOOK_REL}: "hooks" must be an object`);
+  }
+
+  for (const ev of ['PostToolUse', 'Stop'] as const) {
+    if (hooksObj[ev] !== undefined && !Array.isArray(hooksObj[ev])) {
+      throw new Error(`cannot merge ${CODEX_HOOK_REL}: "hooks.${ev}" must be an array`);
+    }
+  }
+
+  const post = stripKalagaFromGroupedList(hooksObj.PostToolUse, 'codex').next;
+  post.push({
+    matcher: 'Bash|apply_patch|exec_command|Edit|Write|MultiEdit',
+    hooks: [
+      {
+        type: 'command',
+        command: codexCommand(kalaBin, 'PostToolUse'),
+        timeout: cfg.timeout_seconds,
+      },
+    ],
+  });
+
+  const stop = stripKalagaFromGroupedList(hooksObj.Stop, 'codex').next;
+  stop.push({
+    hooks: [
+      {
+        type: 'command',
+        command: codexCommand(kalaBin, 'Stop'),
+        timeout: cfg.timeout_seconds,
+      },
+    ],
+  });
+
+  hooksObj.PostToolUse = post;
+  hooksObj.Stop = stop;
+  const nextObj: Record<string, unknown> = { ...obj, hooks: hooksObj };
+  atomicWriteJson(repoDir, file, nextObj, mode, CODEX_HOOK_REL);
+  return { gitignoreWarning: ensureHookGitignored(repoDir, CODEX_HOOK_REL) };
+}
+
+function uninstallCodexHooks(repoDir: string): boolean {
+  const file = path.join(repoDir, '.codex', 'hooks.json');
+  const { obj, mode, exists } = readJsonObjectSafe(repoDir, file, CODEX_HOOK_REL);
+  if (!exists || !isPlainObject(obj.hooks)) return false;
+
+  const hooksObj: Record<string, unknown> = { ...obj.hooks };
+  let totalRemoved = 0;
+  for (const ev of ['PostToolUse', 'Stop'] as const) {
+    if (hooksObj[ev] === undefined) continue;
+    const { next, removed } = stripKalagaFromGroupedList(hooksObj[ev], 'codex');
+    if (removed > 0) {
+      totalRemoved += removed;
+      if (next.length > 0) hooksObj[ev] = next;
+      else delete hooksObj[ev];
+    }
+  }
+  if (totalRemoved === 0) return false;
+
+  const nextObj: Record<string, unknown> = { ...obj };
+  if (Object.keys(hooksObj).length > 0) nextObj.hooks = hooksObj;
+  else delete nextObj.hooks;
+
+  if (Object.keys(nextObj).length === 0) {
+    assertAncestorsSafe(repoDir, file, CODEX_HOOK_REL);
+    fs.unlinkSync(file);
+  } else {
+    atomicWriteJson(repoDir, file, nextObj, mode, CODEX_HOOK_REL);
+  }
+  return true;
+}
+
 function uninstallAgyHooks(repoDir: string): boolean {
   const file = path.join(repoDir, '.agents', 'hooks.json');
   const { obj, mode, exists } = readJsonObjectSafe(repoDir, file, '.agents/hooks.json');
@@ -571,7 +670,7 @@ export function defaultInstallAgents(): HookAgentKey[] {
 export function installHooks(
   repoDir: string,
   opts: { agents?: HookAgentKey[]; kalaBin?: string; config?: HookConfig } = {},
-): { agents: HookAgentKey[]; kalaBin: string; agyGitignoreWarning: boolean; cursorGitignoreWarning: boolean; grokGitignoreWarning: boolean } {
+): { agents: HookAgentKey[]; kalaBin: string; agyGitignoreWarning: boolean; cursorGitignoreWarning: boolean; grokGitignoreWarning: boolean; codexGitignoreWarning: boolean } {
   const agents = opts.agents ?? defaultInstallAgents();
   if (agents.length === 0) {
     throw new Error(`no hook agents specified (supported: ${SUPPORTED_HOOK_AGENTS.join(', ')})`);
@@ -581,6 +680,7 @@ export function installHooks(
   let agyGitignoreWarning = false;
   let cursorGitignoreWarning = false;
   let grokGitignoreWarning = false;
+  let codexGitignoreWarning = false;
 
   for (const agent of agents) {
     if (agent === 'claude') {
@@ -591,9 +691,11 @@ export function installHooks(
       if (installCursorHooks(repoDir, kalaBin, cfg).gitignoreWarning) cursorGitignoreWarning = true;
     } else if (agent === 'grok') {
       if (installGrokHooks(repoDir, kalaBin, cfg).gitignoreWarning) grokGitignoreWarning = true;
+    } else if (agent === 'codex') {
+      if (installCodexHooks(repoDir, kalaBin, cfg).gitignoreWarning) codexGitignoreWarning = true;
     }
   }
-  return { agents, kalaBin, agyGitignoreWarning, cursorGitignoreWarning, grokGitignoreWarning };
+  return { agents, kalaBin, agyGitignoreWarning, cursorGitignoreWarning, grokGitignoreWarning, codexGitignoreWarning };
 }
 
 export function uninstallHooks(
@@ -611,6 +713,8 @@ export function uninstallHooks(
       if (uninstallCursorHooks(repoDir)) removed.push('cursor');
     } else if (agent === 'grok') {
       if (uninstallGrokHooks(repoDir)) removed.push('grok');
+    } else if (agent === 'codex') {
+      if (uninstallCodexHooks(repoDir)) removed.push('codex');
     }
   }
   return { removed };
@@ -628,6 +732,9 @@ export interface HooksStatusReport {
   grokInstalled: boolean;
   grokEvents: string[];
   grokError: string | null;
+  codexInstalled: boolean;
+  codexEvents: string[];
+  codexError: string | null;
   stateExists: boolean;
   stateAgeMs: number | null;
   editsSinceCheckpoint: number;
@@ -716,6 +823,16 @@ export function hooksStatus(repoDir: string, nowMs = Date.now()): HooksStatusRep
     grokError = shortStatusError(e, GROK_HOOK_REL);
   }
 
+  const codexFile = path.join(repoDir, '.codex', 'hooks.json');
+  let codexEvents: string[] = [];
+  let codexError: string | null = null;
+  try {
+    const codexParsed = readJsonObjectSafe(repoDir, codexFile, CODEX_HOOK_REL);
+    codexEvents = codexParsed.exists ? countGroupedEvents(codexParsed.obj, 'codex', ['PostToolUse', 'Stop']) : [];
+  } catch (e) {
+    codexError = shortStatusError(e, CODEX_HOOK_REL);
+  }
+
   const kalaDir = path.join(repoDir, '.kala');
   assertDirSafe(kalaDir, '.kala');
   const stateFile = path.join(kalaDir, 'state.yaml');
@@ -734,6 +851,9 @@ export function hooksStatus(repoDir: string, nowMs = Date.now()): HooksStatusRep
     grokInstalled: grokEvents.length > 0,
     grokEvents,
     grokError,
+    codexInstalled: codexEvents.length > 0,
+    codexEvents,
+    codexError,
     stateExists: Boolean(stateSt),
     stateAgeMs: stateSt ? Math.max(0, nowMs - stateSt.mtimeMs) : null,
     editsSinceCheckpoint: hookState?.editsSinceCheckpoint ?? 0,
@@ -784,11 +904,15 @@ export function runHooksCli(sub: string | undefined, repoDir: string, flags: { a
     const grokDetail = st.grokError
       ? `error (${st.grokError})`
       : (st.grokInstalled ? `installed (${GROK_HOOK_REL}: ${st.grokEvents.join(', ')})` : 'not installed');
+    const codexDetail = st.codexError
+      ? `error (${st.codexError})`
+      : (st.codexInstalled ? `installed (${CODEX_HOOK_REL}: ${st.codexEvents.join(', ')})` : 'not installed');
     console.log(`kalaga hooks · ${path.basename(repoDir)}`);
     console.log(`  claude: ${claudeDetail}`);
     console.log(`  agy:    ${agyDetail}`);
     console.log(`  cursor: ${cursorDetail}`);
     console.log(`  grok:   ${grokDetail}`);
+    console.log(`  codex:  ${codexDetail}`);
     if (st.stateExists && st.stateAgeMs !== null) {
       console.log(`  checkpoint: ${formatAge(st.stateAgeMs)} · edits since checkpoint: ${st.editsSinceCheckpoint}${st.lastNudgeAt ? ` · last nudge: ${st.lastNudgeAt}` : ''}`);
     } else {

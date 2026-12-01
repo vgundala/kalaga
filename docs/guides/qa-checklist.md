@@ -17,9 +17,8 @@ Mark each ID: **P** (pass) / **F** (fail) / **B** (blocked). Failures require ev
 |----|-------|
 | S-01 `kala init` | P |
 | S-02 Seed state | P |
-| S-03 `kala agents` | P |
+| S-03 `kala status` (installed agents) | P |
 | S-04 `kala status` | P |
-| S-05 `kala why` | P |
 
 ## Command surface
 
@@ -50,7 +49,6 @@ Mark each ID: **P** (pass) / **F** (fail) / **B** (blocked). Failures require ev
 | F-12 State/`owner` after handoff | P |
 | F-13 Agent C (if installed) | P |
 | F-14 Live-ask soft-fail or merge | P |
-| F-15 `--strict-state` refuse | P |
 
 ## Resume / recover / trust
 

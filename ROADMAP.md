@@ -1,6 +1,6 @@
 # Kalaga Product Roadmap
 
-**Core Vision:** A **serial, human-in-the-loop multi-CLI relay harness** where different AI coding CLIs (`agy`, `cursor`, `grok`, `claude`, `codex`, `gemini`) act as specialized stations on a single codebase—**Architect → Planner → Developer → QA → Dual-Control Verifier**—while seamlessly pooling subscription capacity when any single vendor hits a limit.
+**Core Vision:** A **serial, human-in-the-loop multi-CLI relay harness** where different AI coding CLIs (`agy`, `cursor`, `grok`, `claude`, `codex`) act as specialized stations on a single codebase—**Architect → Planner → Developer → QA → Dual-Control Verifier**—while seamlessly pooling subscription capacity when any single vendor hits a limit.
 
 Kalaga stays true to its architectural invariants ([ARCH-001](docs/specs/ARCH-001-product-architecture.v1.md)):
 - **Serial interactive TTY first** (`stdio: 'inherit'`, one active agent on the working tree at a time, never piping live TUIs)
@@ -21,7 +21,7 @@ Kalaga stays true to its architectural invariants ([ARCH-001](docs/specs/ARCH-00
 
 ---
 
-## Horizon 1 — v1.0 Public Launch, Big-6 CLIs & Vendor Store Resilience (Weeks 1–4)
+## Horizon 1 — v1.0 Public Launch, Big-5 CLIs & Vendor Store Resilience (Weeks 1–4)
 
 Goal: Remove trial friction, achieve 100% cross-platform parity (Linux, macOS, native Windows), cover the major paid subscription pools, and insulate Kalaga from vendor storage churn.
 
@@ -29,20 +29,18 @@ Goal: Remove trial friction, achieve 100% cross-platform parity (Linux, macOS, n
 - [x] **v0.8.2 Cross-Platform Parity**:
   - [x] Native `win32` hook command generation (`src/hooks.ts`) for Claude Code, Cursor, Grok, and Antigravity (`agy`).
   - [x] macOS `/private/var` and `/private/tmp` realpath normalization across session stores (`src/config.ts`, `src/ledger.ts`, `src/launch.ts`).
-  - [x] 3-OS GitHub Actions matrix (`ubuntu-latest`, `macos-latest`, `windows-latest` × Node 22, 24, 26) and all 110 unit checks passing natively on Windows.
+  - [x] 3-OS GitHub Actions matrix (`ubuntu-latest`, `macos-latest`, `windows-latest` × Node 22, 24, 26) and all unit checks passing natively on Windows.
 - [ ] **npm Registry Release (`kalaga`)**: Publish `kalaga` so install is `npm i -g kalaga` or `npx kalaga init`.
 - [ ] **Homebrew Tap (`brew install kalaga`)**: Formula for macOS/Linux developers.
 
-### 1.2 Expanding to the "Big 6" Subscription Pools (`FEAT-005`)
+### 1.2 Expanding to the "Big 5" Subscription Pools (`FEAT-005`)
 Add first-class adapters (launch, resume-by-id, store limit trap, headroom ledger, and lifecycle checkpoint hooks) for the remaining major subscription CLIs:
-- [ ] **OpenAI Codex CLI (`codex`)**:
-  - Pool: ChatGPT Plus / Pro subscriptions (strong at deep reasoning, code review, and surgical refactors).
-  - Capabilities: Interactive launch, local session store discovery (`~/.codex/`), limit signature matching, and native session resume.
-- [ ] **Google Gemini CLI (`gemini`)**:
-  - Pool: Google AI Pro / Ultra / Gemini Code Assist subscriptions alongside Antigravity (`agy`).
-  - Capabilities: Session discovery, headless `live-ask` flags, and `.gemini/settings.json` hook integration.
-- [ ] **OpenCode / Aider (Community Tier)**:
-  - Evaluate adapter support for terminal-native developers mixing BYOK/local models with paid subscriptions.
+- [x] **OpenAI Codex CLI (`codex`)**:
+  - Pool: ChatGPT Plus / Pro / Team subscriptions or OpenAI API keys (strong at deep reasoning, code review, and surgical refactors).
+  - Capabilities: Interactive launch (`codex`), read-only headless `live-ask` (`codex exec --sandbox read-only`), local session store & fresh-token ledger discovery (`~/.codex/state_*.sqlite` + rollout `.jsonl`), limit signature matching (`codexPlainFromJsonl`), native session resume (`codex resume <id>`), and `.codex/hooks.json` checkpoint hooks.
+- [ ] **Backlog (Future / Enterprise & Community Tiers)**:
+  - **Google Gemini CLI (`gemini`)**: Deferred to future backlog because Google deprecated `@google/gemini-cli` for individual Free / Pro / Ultra accounts in favor of Antigravity (`agy`); only relevant for corporate Gemini Code Assist Enterprise licenses or raw `GEMINI_API_KEY` billing.
+  - **OpenCode / Aider**: Evaluate adapter support for terminal-native developers mixing BYOK/local models with paid subscriptions.
 
 ### 1.3 Solving Vendor Store Fragility (`ARCH-002`)
 Vendor CLIs frequently change their on-disk SQLite schemas, JSONL formats, and directory layouts. To prevent vendor churn from breaking Kalaga:

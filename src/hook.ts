@@ -27,7 +27,7 @@ export interface HookState {
   lastToolUseId?: string | null;
 }
 
-const VALID_HOOK_AGENTS = new Set(['claude', 'agy', 'cursor', 'grok']);
+const VALID_HOOK_AGENTS = new Set(['claude', 'agy', 'cursor', 'grok', 'codex']);
 
 export interface HookEvalResult {
   shouldNudge: boolean;
@@ -171,7 +171,10 @@ export function isSelfEdit(
   for (const ti of toolInputs) {
     if (!ti) continue;
     if (targetsStateFile(ti.file_path) || targetsStateFile(ti.path)) return true;
-    if (commandTouchesState(ti.command)) return true;
+    if (commandTouchesState(ti.command) || commandTouchesState(ti.cmd) || commandTouchesState(ti.patch) || commandTouchesState(ti.input)) return true;
+  }
+  if (typeof payload.tool_input === 'string' && commandTouchesState(payload.tool_input)) {
+    return true;
   }
   if (toolArgs) {
     if (
@@ -413,9 +416,9 @@ export function evaluateHook(opts: {
     return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
   }
 
-  // Mid-turn nudges: claude/cursor/grok PostToolUse, agy PreInvocation.
+  // Mid-turn nudges: claude/cursor/grok/codex PostToolUse, agy PreInvocation.
   if (
-    ((opts.agent === 'claude' || opts.agent === 'cursor' || opts.agent === 'grok') && opts.event === 'PostToolUse') ||
+    ((opts.agent === 'claude' || opts.agent === 'cursor' || opts.agent === 'grok' || opts.agent === 'codex') && opts.event === 'PostToolUse') ||
     (opts.agent === 'agy' && opts.event === 'PreInvocation')
   ) {
     const thresholdMet = state.editsSinceCheckpoint >= config.edit_threshold;
@@ -440,7 +443,7 @@ export function evaluateHook(opts: {
     if (state.editsSinceCheckpoint < 1) {
       return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
     }
-    if (opts.agent === 'claude') {
+    if (opts.agent === 'claude' || opts.agent === 'codex') {
       if (opts.payload.stop_hook_active === true) {
         return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
       }
@@ -492,7 +495,7 @@ export function formatVendorOutput(
   const edits = result.editsSinceCheckpoint ?? result.state?.editsSinceCheckpoint ?? 0;
   const nudge = buildNudgeText(edits);
 
-  if (agent === 'claude' || agent === 'grok') {
+  if (agent === 'claude' || agent === 'grok' || agent === 'codex') {
     if (event === 'PostToolUse') {
       return {
         hookSpecificOutput: {

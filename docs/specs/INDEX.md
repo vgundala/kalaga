@@ -30,10 +30,10 @@ Certify evidence: [`history/README.md`](history/README.md).
 
 | Idea | Notes |
 |------|-------|
-| agy session discovery | Unlocks `kala resume agy` |
+| npm / Homebrew (`OPS-005`) | Public registry distribution |
+| Pluggable vendor adapters & `kala doctor` (`ARCH-002`) | Isolate per-CLI store/hook schemas |
+| Gemini CLI (`gemini`) adapter | Future backlog (Enterprise Gemini Code Assist / API key users; individual tiers use `agy`) |
 | Live-ask prompt polish | Only if live-ask often returns junk |
-| CI OS matrix | Extend OPS-002 after Win/macOS smoke |
-| npm / Homebrew | Optional distribution |
 
 ## Status legend
 

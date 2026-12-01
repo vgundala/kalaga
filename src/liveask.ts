@@ -93,8 +93,14 @@ export interface LiveAskPatch {
 
 /** Headless argv for a one-shot prompt (resolved binary is prepended by the
  *  caller). When `sessionId` is set, resume flags (and trust flags) come
- *  before `headless`. Two-arg calls stay resume-free. */
+ *  before `headless` unless the agent specifies `headlessResumePrefix`
+ *  (e.g. `codex exec --sandbox read-only resume <id>`). Two-arg calls stay resume-free. */
 export function liveAskArgv(agent: AgentConfig, prompt: string, sessionId?: string, trust = false): string[] {
+  if (sessionId && agent.headlessResumePrefix) {
+    resumeArgv(agent, sessionId); // validate sessionId against allowlist
+    const trustArgs = trust && agent.trustFlags.length ? agent.trustFlags : [];
+    return [...agent.headlessResumePrefix, ...trustArgs, sessionId, prompt];
+  }
   const head: string[] = [];
   if (sessionId) {
     head.push(...resumeArgv(agent, sessionId));

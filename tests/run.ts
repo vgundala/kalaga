@@ -101,6 +101,17 @@ await test('AUDIT: handoff inject sanitizes owner (control chars stripped)', () 
   assert.ok(!inj.includes('\x00') && !inj.includes('\x1b'), 'no control chars from owner');
   assert.ok(inj.includes('Kalaga handoff from claude'), 'owner still shown');
 });
+await test('handoff inject carries foreign-state steering line when files coexist', () => {
+  const s = state.blankState('/tmp/x', null);
+  s.goal = 'ship the CLI';
+  // no foreign files → no steering line
+  assert.ok(!handoffInject(s, false, null, []).includes('also has'));
+  // a coexisting state file → steering line present, names it, authoritative
+  const inj = handoffInject(s, false, null, ['.session_state.yaml']);
+  assert.ok(inj.includes('.session_state.yaml'), 'names the foreign file');
+  assert.ok(inj.includes('authoritative'), '.kala/state.yaml wins');
+  assert.ok(inj.includes('maintain only .kala/state.yaml'), 'copy once, then stop');
+});
 
 section('classifyExit / scanChunk (E2, L1)');
 const hit = { matched: 'm', line: 'l', exitCode: null, agent: 'x' };
@@ -207,6 +218,74 @@ await test('atomic write → 0600, no temp left', () => {
   state.saveState(r, state.blankState(r, 'main'));
   checkMode0600(path.join(r, '.kala', 'state.yaml'));
   assert.deepStrictEqual(fs.readdirSync(path.join(r, '.kala')).filter((f) => f.includes('.tmp')), []);
+});
+await test('foreignStateFiles: detects other handoff state at repo root', () => {
+  const r = path.join(ROOT, 'foreign-state');
+  fs.mkdirSync(r, { recursive: true });
+  // clean → nothing
+  assert.deepStrictEqual(state.foreignStateFiles(r), []);
+  // a global-standing-order state file coexists (known convention)
+  fs.writeFileSync(path.join(r, '.session_state.yaml'), 'goal: other\n');
+  assert.deepStrictEqual(state.foreignStateFiles(r), ['.session_state.yaml']);
+  const notice = state.foreignStateNotice(state.foreignStateFiles(r));
+  assert.ok(notice.includes('.session_state.yaml'), 'names the colliding file');
+  assert.ok(notice.includes('.kala/state.yaml'), 'states which file wins');
+});
+await test('foreignStateFiles: dynamic detection from CLAUDE.md, no false positives', () => {
+  const r = path.join(ROOT, 'foreign-dynamic');
+  fs.mkdirSync(r, { recursive: true });
+  // a project config file that is NOT a state tracker → not flagged
+  fs.writeFileSync(path.join(r, 'CLAUDE.md'), 'Config lives in config.yaml.\n');
+  fs.writeFileSync(path.join(r, 'config.yaml'), 'a: b\n');
+  assert.deepStrictEqual(state.foreignStateFiles(r), []);
+  // an instruction file names a session-state file that exists → detected
+  fs.writeFileSync(path.join(r, 'CLAUDE.md'), 'Maintain .session_state.yaml as you work.\n');
+  fs.writeFileSync(path.join(r, '.session_state.yaml'), 'goal: x\n');
+  assert.deepStrictEqual(state.foreignStateFiles(r), ['.session_state.yaml']);
+  // a named file that does not exist → not flagged
+  fs.rmSync(path.join(r, '.session_state.yaml'));
+  assert.deepStrictEqual(state.foreignStateFiles(r), []);
+  // .kala/state.yaml (our own file) is never reported
+  fs.mkdirSync(path.join(r, '.kala'), { recursive: true });
+  state.saveState(r, state.blankState(r, null));
+  fs.writeFileSync(path.join(r, 'AGENTS.md'), 'Read .kala/state.yaml first.\n');
+  assert.deepStrictEqual(state.foreignStateFiles(r), []);
+});
+await test('mergeForeignState: fills blank kala fields, respects freshness, unions lists', () => {
+  const r = path.join(ROOT, 'foreign-merge');
+  fs.mkdirSync(r, { recursive: true });
+  // kala state is blank; foreign file is fresh with real content
+  state.saveState(r, state.blankState(r, 'main'));
+  fs.writeFileSync(path.join(r, '.session_state.yaml'),
+    'goal: "ship the relay"\nnext_step: "wire the picker"\nnotes: "halfway there"\ndone:\n  - landed auth\nupdated: "2030-01-01T00:00:00.000Z"\n');
+  const m = state.mergeForeignState(r);
+  assert.ok(m, 'produces a merge');
+  assert.strictEqual(m.patch.goal, 'ship the relay');
+  assert.strictEqual(m.patch.next_step, 'wire the picker');
+  assert.ok(m.patch.done?.includes('landed auth'));
+  // apply it
+  state.mergeState(r, m.patch, 'tailer');
+  assert.strictEqual(state.loadState(r)?.goal, 'ship the relay');
+
+  // kala now has its own NEWER goal (updated after foreign's 2030 stamp) →
+  // the older foreign value must not clobber it
+  const cur = state.loadState(r)!;
+  cur.goal = 'the newer kala goal';
+  state.saveState(r, { ...cur, updated: '2031-01-01T00:00:00.000Z' });
+  const m2 = state.mergeForeignState(r);
+  assert.ok(!m2 || m2.patch.goal !== 'ship the relay', 'newer kala goal preserved');
+
+  // done union: kala bullets + a new foreign bullet, deduped against kala
+  const c3 = state.loadState(r)!;
+  state.saveState(r, { ...c3, done: ['landed auth', 'wired picker'] });
+  fs.writeFileSync(path.join(r, '.session_state.yaml'),
+    'goal: "ship the relay"\nnext_step: "wire the picker"\ndone:\n  - landed auth\n  - fresh foreign bullet\nupdated: "2030-01-01T00:00:00.000Z"\n');
+  const m3 = state.mergeForeignState(r);
+  assert.ok(m3?.patch.done, 'done patch present');
+  assert.ok(m3.patch.done!.includes('landed auth'), 'kala bullet kept');
+  assert.ok(m3.patch.done!.includes('wired picker'), 'kala bullet kept 2');
+  assert.ok(m3.patch.done!.includes('fresh foreign bullet'), 'foreign bullet added once');
+  assert.strictEqual(m3.patch.done!.filter((d) => d === 'landed auth').length, 1, 'deduped');
 });
 
 section('trust grants (T2/T3/T8 + W1 prune)');
@@ -854,10 +933,9 @@ await test('init refuses to clobber unless --force; switch --strict-state works 
   const forced = runKala(['--force', 'init'], cwd);
   assert.strictEqual(forced.status, 0, forced.stderr);
   assert.ok(state.loadState(cwd)?.goal.startsWith('not captured'));
-  const strict = runKala(['switch', '--strict-state', 'cursor'], cwd);
-  assert.strictEqual(strict.status, 0, strict.stderr);
-  assert.match(strict.stderr, /refusing to switch/);
-  assert.notStrictEqual(state.loadState(cwd)?.owner, 'cursor');
+  // --strict-state was removed; unknown flags exit 2
+  const unknownFlag = runKala(['switch', '--strict-state', 'cursor'], cwd);
+  assert.strictEqual(unknownFlag.status, 2, unknownFlag.stderr);
 });
 
 section('FEAT-004: continuous checkpointing hooks (K1–K16)');
@@ -1161,10 +1239,12 @@ await test('K3/K5/K6/K13: non-destructive hooks install/status/uninstall, gitign
     JSON.stringify({ 'user-lint': { PostToolUse: [{ matcher: 'edit_file', hooks: [{ type: 'command', command: 'npm run lint' }] }] } }) + '\n',
   );
 
-  // Install via CLI with explicit --agents claude,agy and gitignore warning
+  // Install via CLI with explicit --agents claude,agy; un-ignored hook file
+  // is auto-added to .gitignore (created here, since the repo has none yet)
   const inst = runKala(['hooks', 'install', '--agents', 'claude,agy'], r);
   assert.strictEqual(inst.status, 0, inst.stderr);
-  assert.match(inst.stderr, /not gitignored/);
+  assert.match(inst.stderr, /added .agents\/hooks\.json to \.gitignore/);
+  assert.match(fs.readFileSync(path.join(r, '.gitignore'), 'utf8'), /\.agents\/hooks\.json/);
 
   // .claude/settings.json untouched
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(trackedSettings, 'utf8')), { permissions: { allow: ['Bash(git:*)'] } });
@@ -1894,10 +1974,13 @@ await test('index: missing binary exits 1 without mutating owner; agy non-zero t
   s.next_step = 'finish thing';
   state.saveState(r, s);
 
+  // PATH must omit dirname(process.execPath): under Cursor Agent that directory
+  // also contains cursor-agent, which would falsely satisfy resolveExecutable.
+  const emptyPath = process.platform === 'win32' ? 'C:\\kala-no-bin' : '/kala-no-bin';
   const res = spawnSync(process.execPath, [BIN, 'run', 'cursor'], {
     cwd: r,
     encoding: 'utf8',
-    env: { ...process.env, HOME, KALA_HOME: KALA, PATH: path.dirname(process.execPath) },
+    env: { ...process.env, HOME, KALA_HOME: KALA, PATH: emptyPath },
   });
   assert.strictEqual(res.status, 1, res.stderr);
   assert.match(res.stderr, /binary not found/);
@@ -1930,10 +2013,14 @@ await test('K22–K24: install/status/uninstall for all 4 agents, non-destructiv
 
   const inst = runKala(['hooks', 'install', '--agents', 'claude,agy,cursor,grok'], r);
   assert.strictEqual(inst.status, 0, inst.stderr);
-  assert.match(inst.stderr, /\.agents\/hooks\.json is not gitignored/);
-  assert.match(inst.stderr, /\.cursor\/hooks\.json is not gitignored/);
-  assert.match(inst.stderr, /\.grok\/hooks\/kalaga-checkpoint\.json is not gitignored/);
+  assert.match(inst.stderr, /added \.agents\/hooks\.json to \.gitignore/);
+  assert.match(inst.stderr, /added \.cursor\/hooks\.json to \.gitignore/);
+  assert.match(inst.stderr, /added \.grok\/hooks\/kalaga-checkpoint\.json to \.gitignore/);
   assert.match(inst.stderr, /\/hooks-trust in Grok/);
+  const giAll = fs.readFileSync(path.join(r, '.gitignore'), 'utf8');
+  assert.match(giAll, /\.agents\/hooks\.json/);
+  assert.match(giAll, /\.cursor\/hooks\.json/);
+  assert.match(giAll, /\.grok\/hooks\/kalaga-checkpoint\.json/);
 
   const curJson = JSON.parse(fs.readFileSync(path.join(r, '.cursor', 'hooks.json'), 'utf8'));
   assert.strictEqual(curJson.userNote, 'keep-cursor');
@@ -2510,6 +2597,194 @@ await test('init: auto-installs hooks for PATH agents with notification & --no-h
     assert.match(res4.stderr, /could not install checkpoint hooks/);
     assert.strictEqual(fs.readFileSync(victim, 'utf8'), '{"untouched":true}\n');
   }
+});
+
+section('FEAT-005: OpenAI Codex CLI adapter (launch, resume, ledger, trap, hooks)');
+await test('codex: config, resumeArgv, liveAskArgv (headlessResumePrefix), and codexPlainFromJsonl', () => {
+  const codex = cfg.AGENTS.codex;
+  assert.ok(codex, 'codex agent must exist in AGENTS');
+  assert.ok(cfg.AGENT_ORDER.includes('codex'), 'codex must be in AGENT_ORDER');
+  assert.deepStrictEqual(codex.interactive, ['codex']);
+  assert.deepStrictEqual(codex.resumeByIdPrefix, ['resume']);
+  assert.deepStrictEqual(codex.headless, ['exec', '--sandbox', 'read-only']);
+  assert.deepStrictEqual(codex.headlessResumePrefix, ['exec', '--sandbox', 'read-only', 'resume']);
+
+  // Interactive resume: codex resume <sid>
+  const sid = '01a22a6e-5082-7e63-8b1d-37fcde91695e';
+  assert.deepStrictEqual(launch.resumeArgv(codex, sid), ['resume', sid]);
+
+  // Headless live-ask without session: codex exec --sandbox read-only <prompt>
+  assert.deepStrictEqual(liveask.liveAskArgv(codex, 'P'), ['exec', '--sandbox', 'read-only', 'P']);
+
+  // Headless live-ask with session + trust: codex exec --sandbox read-only resume --trust <sid> <prompt>
+  assert.deepStrictEqual(
+    liveask.liveAskArgv(codex, 'P', sid, true),
+    ['exec', '--sandbox', 'read-only', 'resume', '--trust', sid, 'P'],
+  );
+  assert.deepStrictEqual(
+    liveask.liveAskArgv(codex, 'P', sid, false),
+    ['exec', '--sandbox', 'read-only', 'resume', sid, 'P'],
+  );
+
+  // codexPlainFromJsonl skips user/developer/function_call_output, keeps assistant + task_complete errors
+  const rolloutRaw = [
+    JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'quota exceeded in user prompt' }] } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'function_call_output', output: 'usageLimitExceeded in file read' } }),
+    JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Refactored module cleanly.' }] } }),
+    JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete', last_agent_message: null, error: { message: 'You have hit your usage limit.', codex_error_info: 'usageLimitExceeded' } } }),
+  ].join('\n');
+  const extracted = launch.codexPlainFromJsonl(rolloutRaw);
+  assert.ok(!extracted.includes('user prompt'), 'user prompt must be excluded');
+  assert.ok(!extracted.includes('file read'), 'tool output must be excluded');
+  assert.ok(extracted.includes('Refactored module cleanly.'));
+  assert.ok(extracted.includes('usageLimitExceeded'));
+  assert.ok(scanChunk(extracted, codex, 1)?.matched, 'codex limit error must trigger scanChunk');
+});
+
+await test('codex: SQLite + rollout JSONL session discovery, fresh token ledger, sessionFresh, and lastSessionText', async () => {
+  const r = path.join(ROOT, 'codex-repo');
+  const codexDir = path.join(HOME, '.codex');
+  const sessDir = path.join(codexDir, 'sessions', '2026', '11', '29');
+  fs.mkdirSync(r, { recursive: true });
+  fs.mkdirSync(sessDir, { recursive: true });
+
+  const sid = '01a22a6e-5082-7e63-8b1d-37fcde91695e';
+  const rolloutFile = path.join(sessDir, `rollout-2026-11-29T22-10-02-${sid}.jsonl`);
+  const nowIso = new Date().toISOString();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const nowMs = Date.now();
+
+  // Write rollout JSONL with 2 token_usage_record turns (checking cached_input_tokens deduction)
+  fs.writeFileSync(
+    rolloutFile,
+    [
+      JSON.stringify({ timestamp: nowIso, ordinal: 0, type: 'session_meta', payload: { session_id: sid, id: sid, cwd: r } }),
+      JSON.stringify({
+        timestamp: nowIso,
+        ordinal: 1,
+        type: 'token_usage_record',
+        payload: {
+          session_id: sid,
+          usage: { input_tokens: 50_000, cached_input_tokens: 40_000, cache_write_input_tokens: 2_000, output_tokens: 3_000, total_tokens: 55_000 },
+        },
+      }),
+      JSON.stringify({
+        timestamp: nowIso,
+        ordinal: 2,
+        type: 'event_msg',
+        payload: { type: 'task_complete', error: { message: 'Usage limit reached for your plan.', codex_error_info: 'usageLimitExceeded' } },
+      }),
+    ].join('\n') + '\n',
+  );
+
+  // Create state_5.sqlite with threads table
+  const { ignoreSqliteExperimentalWarning } = await import(srcUrl('util/sqlitewarn.ts'));
+  ignoreSqliteExperimentalWarning();
+  const { DatabaseSync } = await import('node:sqlite');
+  const dbPath = path.join(codexDir, 'state_5.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE threads (
+      id TEXT PRIMARY KEY,
+      rollout_path TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      updated_at_ms INTEGER,
+      cwd TEXT NOT NULL,
+      tokens_used INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  db.prepare(
+    'INSERT INTO threads (id, rollout_path, created_at, updated_at, updated_at_ms, cwd, tokens_used) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(sid, rolloutFile, nowSec, nowSec, nowMs, r, 55_000);
+  db.close();
+
+  const hint = await ledger.codexSessionHint(r);
+  assert.strictEqual(hint.sid, sid);
+  assert.strictEqual(hint.rolloutPath, rolloutFile);
+
+  const led = await ledger.readLedger(r);
+  const codexRow = led.find((u) => u.agent === 'codex')!;
+  assert.ok(codexRow, 'codex row must be in readLedger');
+  assert.strictEqual(codexRow.exact, true);
+  // Fresh tokens = (50,000 - 40,000) + 3,000 + 2,000 = 15,000 (not 55,000 raw total)
+  assert.strictEqual(codexRow.tokens, 15_000);
+  assert.strictEqual(codexRow.sessionHint, sid);
+
+  assert.strictEqual(await launch.sessionFresh(cfg.AGENTS.codex, r, { id: sid, at: nowIso }), true);
+  assert.strictEqual(await launch.sessionFresh(cfg.AGENTS.codex, r, { id: '00000000-0000-4000-8000-999999999999', at: nowIso }), false);
+
+  const tailText = await launch.lastSessionText(cfg.AGENTS.codex, r);
+  assert.ok(tailText.includes('Usage limit reached'));
+  assert.ok(scanChunk(tailText, cfg.AGENTS.codex, 1)?.matched);
+});
+
+await test('codex: hooks install/status/uninstall (.codex/hooks.json) and PostToolUse/Stop evaluation', () => {
+  const r = path.join(ROOT, 'codex-hooks-repo');
+  fs.mkdirSync(r, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r });
+  state.saveState(r, state.blankState(r, 'main'));
+
+  const inst = hooks.installHooks(r, { agents: ['codex'] });
+  assert.deepStrictEqual(inst.agents, ['codex']);
+  // Un-ignored hook file is auto-added to .gitignore (no manual warning now)
+  assert.strictEqual(inst.codexGitignoreWarning, false);
+  assert.match(fs.readFileSync(path.join(r, '.gitignore'), 'utf8'), /\.codex\/hooks\.json/);
+  const hookFile = path.join(r, '.codex', 'hooks.json');
+  assert.ok(fs.existsSync(hookFile));
+
+  const parsed = JSON.parse(fs.readFileSync(hookFile, 'utf8'));
+  assert.strictEqual(parsed.hooks.PostToolUse.length, 1);
+  assert.strictEqual(parsed.hooks.PostToolUse[0].matcher, 'Bash|apply_patch|exec_command|Edit|Write|MultiEdit');
+  assert.strictEqual(parsed.hooks.Stop.length, 1);
+
+  const st = hooks.hooksStatus(r);
+  assert.strictEqual(st.codexInstalled, true);
+  assert.deepStrictEqual(st.codexEvents, ['PostToolUse', 'Stop']);
+  assert.strictEqual(st.codexError, null);
+
+  // Self-edit detection for codex exec_command (`cmd`) and apply_patch (`patch`)
+  assert.strictEqual(hook.isSelfEdit('codex', 'PostToolUse', { tool_input: { cmd: 'kala state next "step 2"' } }), true);
+  assert.strictEqual(hook.isSelfEdit('codex', 'PostToolUse', { tool_input: { patch: '*** Update File: .kala/state.yaml' } }), true);
+  assert.strictEqual(hook.isSelfEdit('codex', 'PostToolUse', { tool_input: { cmd: 'npm test' } }), false);
+
+  // Evaluate PostToolUse and Stop output schema for codex
+  const customCfg = { enabled: true, edit_threshold: 1, max_age_minutes: 10, cooldown_minutes: 3, timeout_seconds: 5 };
+  const evPost = hook.evaluateHook({
+    agent: 'codex',
+    event: 'PostToolUse',
+    repoDir: r,
+    payload: { tool_use_id: 'cx-1', tool_input: { cmd: 'npm test' } },
+    config: customCfg,
+  });
+  assert.strictEqual(evPost.shouldNudge, true);
+  const postOut = hook.formatVendorOutput('codex', 'PostToolUse', evPost) as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
+  assert.strictEqual(postOut.hookSpecificOutput.hookEventName, 'PostToolUse');
+  assert.ok(postOut.hookSpecificOutput.additionalContext.includes('[kalaga]'));
+
+  const evStop = hook.evaluateHook({
+    agent: 'codex',
+    event: 'Stop',
+    repoDir: r,
+    payload: { stop_hook_active: false },
+    config: customCfg,
+  });
+  assert.strictEqual(evStop.shouldNudge, true);
+  const stopOut = hook.formatVendorOutput('codex', 'Stop', evStop);
+  assert.strictEqual(stopOut.decision, 'block');
+
+  const evStopReentry = hook.evaluateHook({
+    agent: 'codex',
+    event: 'Stop',
+    repoDir: r,
+    payload: { stop_hook_active: true },
+    config: customCfg,
+  });
+  assert.strictEqual(evStopReentry.shouldNudge, false);
+
+  const uninst = hooks.uninstallHooks(r, { agents: ['codex'] });
+  assert.deepStrictEqual(uninst.removed, ['codex']);
+  assert.strictEqual(fs.existsSync(hookFile), false, 'empty .codex/hooks.json removed on uninstall');
 });
 
 console.log(`\n${fail ? `\x1b[31m${fail} failed\x1b[0m, ` : ''}${pass} passed`);

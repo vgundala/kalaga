@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveExecutable, resolveSpawnTarget, claudeSessionFiles, claudeProjectDir, CURSOR_META_SCAN_CAP } from './config.ts';
 import type { AgentConfig } from './config.ts';
-import { repoPathVariants } from './ledger.ts';
+import { codexHome, codexSessionHint, repoPathVariants } from './ledger.ts';
 import { isValidSessionId } from './util/sessionid.ts';
 
 export { isValidSessionId };
@@ -109,6 +109,42 @@ export async function sessionFresh(agent: AgentConfig, repoDir: string, rec: { i
   }
   if (agent.key === 'agy') {
     return fs.existsSync(path.join(os.homedir(), '.gemini', 'antigravity-cli', 'conversations', `${rec.id}.db`));
+  }
+  if (agent.key === 'codex') {
+    const root = codexHome();
+    try {
+      const dbFiles = fs.readdirSync(root).filter((f) => /^state_\d+\.sqlite$/.test(f));
+      if (dbFiles.length) {
+        dbFiles.sort((a, b) => (parseInt(b.replace(/\D+/g, ''), 10) || 0) - (parseInt(a.replace(/\D+/g, ''), 10) || 0));
+        const { ignoreSqliteExperimentalWarning } = await import('./util/sqlitewarn.ts');
+        ignoreSqliteExperimentalWarning();
+        const { DatabaseSync } = await import('node:sqlite');
+        const db = new DatabaseSync(path.join(root, dbFiles[0]), { readOnly: true });
+        const row = db.prepare('select rollout_path from threads where id = ? limit 1').get(rec.id) as { rollout_path?: unknown } | undefined;
+        db.close();
+        if (!row) return false;
+        if (typeof row.rollout_path === 'string' && row.rollout_path.trim()) {
+          return fs.existsSync(row.rollout_path.trim());
+        }
+        return true;
+      }
+    } catch { /* fall through to rollout search */ }
+    // Check if any rollout file under ~/.codex/sessions ends with `-<rec.id>.jsonl`
+    try {
+      const sessRoot = path.join(root, 'sessions');
+      const suffix = `-${rec.id}.jsonl`;
+      const stack = [sessRoot];
+      let scanned = 0;
+      while (stack.length && scanned < 400) {
+        const cur = stack.pop()!;
+        for (const e of fs.readdirSync(cur, { withFileTypes: true })) {
+          scanned++;
+          if (e.isDirectory()) stack.push(path.join(cur, e.name));
+          else if (e.isFile() && (e.name === `${rec.id}.jsonl` || e.name.endsWith(suffix))) return true;
+        }
+      }
+    } catch { /* fail open */ }
+    return true;
   }
   // grok (sqlite best-effort): time check + optional row
   try {
@@ -224,6 +260,55 @@ function pullClaudeText(content: unknown): string {
   return '';
 }
 
+/** Assistant text and error strings from a Codex rollout JSONL tail.
+ *  User/developer messages, function_call inputs, and function_call_output
+ *  payloads are discarded so source files read by the agent never trigger
+ *  false-positive limit hits. */
+export function codexPlainFromJsonl(raw: string): string {
+  const parts: string[] = [];
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(trimmed); } catch { continue; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const j = parsed as Record<string, unknown>;
+    const type = typeof j.type === 'string' ? j.type : '';
+    const pl = (j.payload && typeof j.payload === 'object' && !Array.isArray(j.payload))
+      ? j.payload as Record<string, unknown>
+      : j;
+    const pType = typeof pl.type === 'string' ? pl.type : '';
+    const role = typeof pl.role === 'string' ? pl.role : '';
+    if (role === 'user' || role === 'developer' || role === 'tool') continue;
+    if (pType === 'function_call' || pType === 'function_call_output') continue;
+
+    if ((type === 'response_item' || pType === 'message') && role === 'assistant') {
+      const text = pullClaudeText(pl.content);
+      if (text) parts.push(text);
+      continue;
+    }
+    if (type === 'event_msg' || pType === 'task_complete' || pType === 'error' || type === 'error') {
+      if (typeof pl.last_agent_message === 'string' && pl.last_agent_message.trim()) {
+        parts.push(pl.last_agent_message.trim());
+      }
+      if (typeof pl.error === 'string' && pl.error.trim()) {
+        parts.push(pl.error.trim());
+      } else if (pl.error && typeof pl.error === 'object') {
+        const errObj = pl.error as Record<string, unknown>;
+        const msg = typeof errObj.message === 'string' ? errObj.message.trim() : '';
+        const info = typeof errObj.codex_error_info === 'string' ? errObj.codex_error_info.trim() : '';
+        const code = typeof errObj.code === 'string' ? errObj.code.trim() : '';
+        const combined = [msg, info, code].filter(Boolean).join(' ');
+        if (combined) parts.push(combined);
+      }
+      if (typeof pl.message === 'string' && (pType === 'error' || type === 'error')) {
+        parts.push(pl.message.trim());
+      }
+    }
+  }
+  return parts.join('\n');
+}
+
 /** Return recent raw text from `agent`'s session store for `repoDir`.
  *  Empty string = nothing to scan. */
 export async function lastSessionText(agent: AgentConfig, repoDir: string): Promise<string> {
@@ -232,6 +317,11 @@ export async function lastSessionText(agent: AgentConfig, repoDir: string): Prom
       const files = claudeSessionFiles(repoDir);
       if (!files.length) return '';
       return claudePlainFromJsonl(tailFile(path.join(claudeProjectDir(repoDir), files[0])));
+    }
+    case 'codex': {
+      const hint = await codexSessionHint(repoDir);
+      if (!hint.rolloutPath) return '';
+      return codexPlainFromJsonl(tailFile(hint.rolloutPath));
     }
     case 'grok': {
       try {

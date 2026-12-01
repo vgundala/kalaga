@@ -88,7 +88,7 @@ On clean exit, Kalaga offers hand off or stay (default: stay). On ambiguous evid
 
 **Live-ask.** At limit handoff (and explicit switch), Kalaga may issue one headless print-mode question to the finishing agent requesting a YAML block for those keys. Timeout and empty answers fail soft; existing state is kept. This spends a small amount of remaining quota by design.
 
-**Thin-state warning.** Cross-agent launch warns (or aborts under `--strict-state`) when goal/done/next look empty.
+**Thin-state warning.** Cross-agent launch warns when goal/done/next look empty; the taker may drift, so enrich state or run live-ask first.
 
 ### 3.3 Session capture and resume (same vendor)
 
@@ -195,7 +195,6 @@ Multi-subscription AI coding is now common; continuity across CLIs is still frag
 | `kala recover` | Trap after non-kalaga launch |
 | `kala switch <agent>` | Immediate handoff |
 | `kala resume [agent]` | Native session reopen |
-| `kala why` | Dry-run taker ranking |
 | `kala state …` | Manual field edits |
 | `kala trust …` | List / revoke grants |
 
