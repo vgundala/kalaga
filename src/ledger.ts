@@ -1,6 +1,6 @@
 // Per-agent headroom. Vendor store parsers live in src/adapters/<agent>.ts.
 // This module only asks the registry and reports logged vs estimated honestly.
-import { loadAgents, AGENT_ORDER, isInstalled } from './config.ts';
+import { loadAgents, AGENT_ORDER, isInstalled, cursorAgentFoldsIntoGrok } from './config.ts';
 import type { AgentKey, AgentConfig } from './config.ts';
 import { adapterFor } from './adapters/index.ts';
 import { grokSessionHint } from './adapters/grok.ts';
@@ -43,7 +43,9 @@ export async function sessionHintFor(agent: AgentConfig, repoDir: string): Promi
 
 export async function readLedger(repoDir: string): Promise<AgentUsage[]> {
   const agents = loadAgents();
-  return Promise.all(AGENT_ORDER.map(async (key) => {
+  const folded = cursorAgentFoldsIntoGrok();
+  const keys = AGENT_ORDER.filter((key) => !(folded && key === 'cursor'));
+  return Promise.all(keys.map(async (key) => {
     const cfg = agents[key];
     const u = await adapterFor(key).usage(repoDir);
     return {

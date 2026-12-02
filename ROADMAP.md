@@ -35,6 +35,7 @@ Goal: Remove trial friction, achieve 100% cross-platform parity (Linux, macOS, n
 
 ### 1.2 Expanding to the "Big 5" Subscription Pools (`FEAT-005`)
 Add first-class adapters (launch, resume-by-id, store limit trap, headroom ledger, and lifecycle checkpoint hooks) for the remaining major subscription CLIs:
+- [x] **Cursor CLI folded into Grok Build** when `cursor-agent` and `grok` resolve to the same executable: one pool, Grok's store and hooks, and `kala run cursor` launches `grok`. A distinct `cursor-agent` binary stays the Cursor adapter.
 - [x] **OpenAI Codex CLI (`codex`)**:
   - Pool: ChatGPT Plus / Pro / Team subscriptions or OpenAI API keys (strong at deep reasoning, code review, and surgical refactors).
   - Capabilities: Interactive launch (`codex`), read-only headless `live-ask` (`codex exec --sandbox read-only`), local session store & fresh-token ledger discovery (`~/.codex/state_*.sqlite` + rollout `.jsonl`), limit signature matching (`codexPlainFromJsonl`), native session resume (`codex resume <id>`), and `.codex/hooks.json` checkpoint hooks.

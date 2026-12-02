@@ -2,7 +2,7 @@
 
 **Local handoff across AI coding CLIs.** Use all your subscriptions efficiently.
 
-Kalaga (`kala`) sits in front of the agent tools you already use—Antigravity (`agy`), Cursor Agent, Grok, Claude Code, and OpenAI Codex (`codex`). When one hits a usage or session limit, it refreshes a shared project handoff file and lets you continue on another installed agent with a single keypress.
+Kalaga (`kala`) sits in front of the agent tools you already use—Antigravity (`agy`), Grok Build, Claude Code, and OpenAI Codex (`codex`). When one hits a usage or session limit, it refreshes a shared project handoff file and lets you continue on another installed agent with a single keypress.
 
 *Kalaga* (Telugu): a mix / blending — capacity across CLIs without replacing them. The shell command is `kala`.
 
@@ -18,13 +18,13 @@ Kalaga is the handoff layer that came out of that. Switching tools by hand means
 |---|---|
 | **License** | MIT |
 | **Runtime** | Node.js ≥ 22.18 (LTS 22 / 24 / 26) |
-| **Agents** | Antigravity (`agy`) · Cursor (`cursor-agent`) · Grok · Claude Code · OpenAI Codex (`codex`) |
+| **Agents** | Antigravity (`agy`) · Grok Build (`grok`, and `cursor-agent` when it is the same executable) · Claude Code · OpenAI Codex (`codex`) |
 | **Install** | Source symlink / `node bin/kala`, or `npm install` from a packed tarball |
 
 ## Requirements
 
 - [Node.js](https://nodejs.org/) **22.18 or newer** (LTS 22, 24, or 26; git checkouts run TypeScript directly; packed installs use `dist/`)
-- At least one supported agent CLI on your `PATH`, authenticated as usual for that product
+- At least one supported agent CLI on your `PATH`, authenticated as usual for that product. When `cursor-agent` and `grok` resolve to the same file, Kalaga keeps one Grok Build pool and `kala run cursor` launches `grok`. A `cursor-agent` that is a different program stays the Cursor adapter.
 - A git working tree for the project you are handing off (recommended)
 
 ## Install
@@ -144,7 +144,7 @@ a limit assumption nobody saw.
 
 **Live-ask:** `kala switch` may ask the previous agent for a YAML update when Kalaga still has a fresh session id for that agent (headless, 30 second timeout). The call resumes that session and passes the vendor trust flag when this directory already has a Kalaga grant. A limit exit does not ask the agent that just ran out. If the ask fails, the existing state stays.
 
-**Continuous checkpointing (`kala init` / `kala hooks`):** `kala init` automatically installs non-destructive lifecycle hooks for the supported agents found on your `PATH` — Claude Code (`.claude/settings.local.json`), Antigravity (`.agents/hooks.json`), Cursor (`.cursor/hooks.json`), Grok (`.grok/hooks/kalaga-checkpoint.json`), and/or Codex (`.codex/hooks.json`) — and notifies you on stderr (pass `kala init --no-hooks` to skip, or run `kala hooks install [--agents claude,agy,cursor,grok,codex]` separately). While you work, Kalaga tracks edits and checkpoint age in `.kala/.hook-state.json` (deduplicating cross-vendor calls) and nudges the active agent to refresh `.kala/state.yaml` when stale. Grok requires project folder trust (`/hooks-trust`) before executing repo hooks. Use `kala hooks status` to inspect installed hooks and checkpoint age, and `kala hooks uninstall` at any time to remove only Kalaga entries cleanly.
+**Continuous checkpointing (`kala init` / `kala hooks`):** `kala init` automatically installs non-destructive lifecycle hooks for the supported agents found on your `PATH` — Claude Code (`.claude/settings.local.json`), Antigravity (`.agents/hooks.json`), Cursor (`.cursor/hooks.json`), Grok (`.grok/hooks/kalaga-checkpoint.json`), and/or Codex (`.codex/hooks.json`). When `cursor-agent` is Grok Build, init installs the Grok hook only. Pass `kala init --no-hooks` to skip, or run `kala hooks install [--agents claude,agy,cursor,grok,codex]` separately (`--agents cursor` still writes the Cursor file when you ask for it). While you work, Kalaga tracks edits and checkpoint age in `.kala/.hook-state.json` (deduplicating cross-vendor calls) and nudges the active agent to refresh `.kala/state.yaml` when stale. Grok requires project folder trust (`/hooks-trust`) before executing repo hooks. Use `kala hooks status` to inspect installed hooks and checkpoint age, and `kala hooks uninstall` at any time to remove only Kalaga entries cleanly.
 
 **Same-agent continuity:** `kala resume` reopens a captured session id when the vendor supports it. The conversation already has context, so Kalaga does not inject a handoff prompt. Session ids are discovered from each vendor’s local store when a stable signature exists (Claude jsonl, Cursor chat meta, Grok sqlite, Codex sqlite/rollout jsonl, Antigravity `~/.gemini/antigravity-cli`).
 
