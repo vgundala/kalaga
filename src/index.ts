@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { agentFor, isInstalled, resolveExecutable, stateFile } from './config.ts';
+import { agentFor, cursorAgentFoldsIntoGrok, isInstalled, resolveExecutable, rosterKey, stateFile } from './config.ts';
 import type { AgentConfig } from './config.ts';
 import { readLedger } from './ledger.ts';
 import { loadState, mergeState, blankState, saveState, captureSession, isThinState, externalStateFiles, externalStateNotice, mergeExternalState } from './state/state.ts';
@@ -49,6 +49,21 @@ function activeStatusPatch(s: HandoffState | null): Partial<HandoffState> {
   return s?.status === 'BLOCKED' ? { status: 'IN_PROGRESS' } : {};
 }
 
+/** `cursor` names the old Cursor CLI. When that binary is Grok Build, the
+ *  pool, the store, and the launch are grok. */
+function foldedAgent(key: string | null): string | null {
+  if (key === 'cursor' && cursorAgentFoldsIntoGrok()) {
+    console.error('kalaga: cursor-agent is Grok Build; using grok');
+    return 'grok';
+  }
+  return key;
+}
+
+function shownOwner(key: string | null | undefined): string | null {
+  if (!key) return null;
+  return rosterKey(key);
+}
+
 interface LaunchResult { agent: string; exitCode: number }
 
 async function printStatus(): Promise<void> {
@@ -60,7 +75,7 @@ async function printStatus(): Promise<void> {
   for (const u of ledger) {
     const warn = u.remaining <= 15000 && u.tokens > 0 ? ' ⚠' : '';
     const acc = u.exact ? 'logged' : 'est.';
-    const owner = state?.owner === u.agent ? ' · owns handoff' : '';
+    const owner = state?.owner && rosterKey(state.owner) === u.agent ? ' · owns handoff' : '';
     const fresh = isFresh(u) ? 'ok' : (u.tokens === 0 ? '?' : 'low');
     console.log(`  ${u.agent.padEnd(8)} ${fmt(u.tokens).padStart(8)}/${fmt(u.ceiling)}  ${fmt(u.remaining).padStart(7)} left  [${acc}] ${fresh}${warn}${owner}`);
   }
@@ -71,7 +86,8 @@ async function printStatus(): Promise<void> {
     const done0 = state.done?.[0] ? show(state.done[0], 300) : '';
     const next = show(state.next_step, 500);
     console.log('');
-    console.log(`  handoff: ${status} · owner=${state.owner ?? '—'} · ${state.modified_files.length} files · updated ${updated}`);
+    const ownerLabel = state.owner ? rosterKey(state.owner) : '—';
+    console.log(`  handoff: ${status} · owner=${ownerLabel} · ${state.modified_files.length} files · updated ${updated}`);
     console.log(`  goal: ${goal.slice(0, 80)}${goal.length > 80 ? '…' : ''}`);
     const d0 = done0 ? ` — ${done0.slice(0, 60)}${done0.length > 60 ? '…' : ''}` : '';
     console.log(`  done: ${state.done?.length ? `${state.done.length}${d0}` : '—'}`);
@@ -165,7 +181,7 @@ async function offerHandoff(deadKey: string | null): Promise<LaunchResult | null
   if (choice.agent !== deadKey && choice.agent !== state.owner && isThinState(state)) {
     console.error('kalaga: handoff state looks thin — taker may drift. Tell the current CLI to update .kala/state.yaml, or rely on live-ask/hooks.');
   }
-  const fromOwner = state.owner ?? deadKey ?? null;
+  const fromOwner = shownOwner(state.owner ?? deadKey);
   console.error(`kalaga: writing handoff state…`);
   const st = mergeState(repoDir, { owner: next.key, ...activeStatusPatch(state) }, 'tailer');
   const trust = await resolveTrust(next);
@@ -249,7 +265,7 @@ async function afterExit(agentKey: string, exitCode: number, hop = 0): Promise<v
   if (choice.agent !== st.owner && isThinState(st)) {
     console.error('kalaga: handoff state looks thin — taker may drift. Tell the current CLI to update .kala/state.yaml, or rely on live-ask/hooks.');
   }
-  const fromOwner = st.owner;
+  const fromOwner = shownOwner(st.owner);
   console.error(`kalaga: writing handoff state…`);
   const st2 = mergeState(repoDir, { owner: next.key, ...activeStatusPatch(st) });
   console.error(`  ${nextStepHint(st2)}`);
@@ -276,7 +292,7 @@ async function doStart(): Promise<void> {
   const choice = await pick(recs, ledger, null);
   if (choice.stay) { console.error('kalaga: staying put — nothing launched.'); return; }
   const next = agentFor(choice.agent);
-  const fromOwner = existing?.owner ?? null;
+  const fromOwner = shownOwner(existing?.owner);
   console.error(`kalaga: refreshing handoff state…`);
   const pre = await refreshState(null);
   const st = mergeState(repoDir, {
@@ -299,7 +315,7 @@ async function doStart(): Promise<void> {
 }
 
 async function doRun(agentKey: string): Promise<void> {
-  const agent = agentFor(agentKey);
+  const agent = agentFor(foldedAgent(agentKey) ?? agentKey);
   if (!resolveExecutable(agent.interactive[0])) {
     console.error(`kalaga: ${agent.key} binary not found (looked for '${agent.interactive[0]}') — install it or check PATH`);
     process.exitCode = 1;
@@ -307,7 +323,7 @@ async function doRun(agentKey: string): Promise<void> {
   }
   const existed = loadState(repoDir);
   const pre = await refreshState(null);
-  const fromOwner = existed?.owner ?? null;
+  const fromOwner = shownOwner(existed?.owner);
   const owned = mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(pre) });
   const trust = await resolveTrust(agent);
   const cold = owned.goal.startsWith('not captured');
@@ -330,6 +346,7 @@ async function doRecover(): Promise<void> {
     if (withUsage[0]) dead = withUsage[0].agent;
   }
   if (!dead) { console.error('kalaga: no recent agent session found here — nothing to recover.'); return; }
+  dead = foldedAgent(dead) ?? dead;
   const cfg = agentFor(dead);
   const tail = (await lastSessionText(cfg, repoDir)).slice(-4000);
   const hit = tail ? scanChunk(tail, cfg, null) : null;
@@ -355,6 +372,7 @@ async function doRecover(): Promise<void> {
 }
 
 async function doSwitch(agentKey: string): Promise<void> {
+  agentKey = foldedAgent(agentKey) ?? agentKey;
   const agent = agentFor(agentKey);
   const pre = await refreshState(null);
   const prev = pre.owner ?? Object.keys(pre.sessions).sort((a, b) =>
@@ -381,7 +399,7 @@ async function doSwitch(agentKey: string): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  const fromOwner = pre.owner;
+  const fromOwner = shownOwner(pre.owner);
   const owned = mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(after) });
   const trust = await resolveTrust(agent);
   const exitCode = await runAgent(agent, repoDir, handoffInject(owned, injectRichPrompt(), fromOwner, externalStateFiles(repoDir)), trust);
@@ -390,7 +408,7 @@ async function doSwitch(agentKey: string): Promise<void> {
 
 async function doResume(agentKey: string | null): Promise<void> {
   const state = loadState(repoDir);
-  const key = agentKey ?? state?.owner ?? null;
+  const key = foldedAgent(agentKey ?? state?.owner ?? null);
   if (!key) {
     console.error('kalaga: no agent given and no owner in handoff state — usage: kala resume <agent>');
     return;
@@ -505,8 +523,12 @@ function printHelp(): void {
     --agents <list>         comma-separated hook agents (claude,agy,cursor,grok,codex)
 
   Headroom for Claude, Grok, and Codex is labeled [logged] (what the local
-  store recorded). Cursor is [est.]. agy tokens stay unset; session ids come
-  from ~/.gemini/antigravity-cli when present (resume / live-ask).
+  store recorded). A separate Cursor CLI is [est.]. agy tokens stay unset;
+  session ids come from ~/.gemini/antigravity-cli when present (resume / live-ask).
+
+  When cursor-agent and grok are the same executable, Kalaga keeps one grok
+  pool. kala run cursor launches grok. A different cursor-agent binary stays
+  the Cursor adapter.
 
   Requires Node ≥ 22.18 (LTS 22 / 24 / 26). Docs: README.md · SECURITY.md`);
 }

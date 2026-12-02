@@ -65,6 +65,49 @@ await test('every agent has a store adapter and a hook policy adapter', async ()
   assert.throws(() => cfg.adapterFor('nope'), /unknown agent/);
 });
 
+section('Grok Build: cursor-agent folds into grok');
+await test('same realpath is one pool; distinct binaries stay separate', () => {
+  assert.strictEqual(cfg.cursorFoldsIntoGrok('/opt/agent-host', '/opt/agent-host'), true);
+  assert.strictEqual(cfg.cursorFoldsIntoGrok('/opt/cursor-agent', '/opt/agent-host'), false);
+  assert.strictEqual(cfg.cursorFoldsIntoGrok(null, '/opt/agent-host'), false);
+  assert.strictEqual(cfg.cursorFoldsIntoGrok('/opt/agent-host', null), false);
+});
+await test('PATH: identical executables hide cursor; two files keep it', async () => {
+  if (process.platform === 'win32') return;
+  const dir = path.join(ROOT, 'fold-bin');
+  fs.mkdirSync(dir, { recursive: true });
+  const host = path.join(dir, 'agent-host');
+  fs.writeFileSync(host, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  fs.symlinkSync(host, path.join(dir, 'grok'));
+  fs.symlinkSync(host, path.join(dir, 'cursor-agent'));
+  const prev = process.env.PATH;
+  try {
+    process.env.PATH = dir;
+    cfg.clearResolvedCache();
+    assert.strictEqual(cfg.cursorAgentFoldsIntoGrok(), true);
+    assert.strictEqual(cfg.rosterKey('cursor'), 'grok');
+    assert.strictEqual(cfg.isInstalled(cfg.AGENTS.cursor), false);
+    assert.strictEqual(cfg.isInstalled(cfg.AGENTS.grok), true);
+    const folded = await ledger.readLedger(path.join(ROOT, 'fold-repo'));
+    assert.strictEqual(folded.some((u) => u.agent === 'cursor'), false);
+    assert.strictEqual(folded.find((u) => u.agent === 'grok')?.installed, true);
+
+    fs.unlinkSync(path.join(dir, 'grok'));
+    fs.unlinkSync(path.join(dir, 'cursor-agent'));
+    fs.writeFileSync(path.join(dir, 'grok'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'cursor-agent'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    cfg.clearResolvedCache();
+    assert.strictEqual(cfg.cursorAgentFoldsIntoGrok(), false);
+    assert.strictEqual(cfg.rosterKey('cursor'), 'cursor');
+    assert.strictEqual(cfg.isInstalled(cfg.AGENTS.cursor), true);
+    const split = await ledger.readLedger(path.join(ROOT, 'fold-repo'));
+    assert.strictEqual(split.find((u) => u.agent === 'cursor')?.installed, true);
+  } finally {
+    process.env.PATH = prev;
+    cfg.clearResolvedCache();
+  }
+});
+
 section('sanitize / inject (P2/P3)');
 await test('strips C0 controls + DEL, keeps \\n \\t', () => {
   assert.strictEqual(sanitizeHandoffField('a\x00b\x08c\x07f\x09g\nh\x1fi\x7f', 100), 'abcf\tg\nhi');

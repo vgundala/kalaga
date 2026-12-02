@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1 — 2026-12-02
+
+- When `cursor-agent` and `grok` are the same executable, Kalaga keeps one Grok Build pool. `kala run cursor`, `kala switch cursor`, and `kala resume cursor` launch `grok`. Status and the picker omit the extra Cursor row. A different `cursor-agent` binary still uses the Cursor adapter, including `~/.cursor` headroom and `.cursor/hooks.json`.
+
 ## 0.9.0 — 2026-12-01
 
 Codex as a fifth CLI, one handoff file when another session-state convention is already in the repo, automatic `.gitignore` entries, a smaller public CLI, and vendor logic moved behind adapters.

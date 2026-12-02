@@ -151,7 +151,25 @@ export { AGENTS, AGENT_ORDER, adapterFor, loadAgents, agentFor } from './adapter
 /** Is this agent's CLI actually installed? Absolute paths → exists; bare
  *  names → PATH lookup. This is how kala discovers the roster on a machine
  *  where the user only has some of the four. */
+/** True when both CLIs are the same executable. Grok Build ships `grok` and
+ *  `cursor-agent` as two names for one binary; that is one subscription pool. */
+export function cursorFoldsIntoGrok(cursorReal: string | null, grokReal: string | null): boolean {
+  return Boolean(cursorReal && grokReal && cursorReal === grokReal);
+}
+
+export function cursorAgentFoldsIntoGrok(): boolean {
+  return cursorFoldsIntoGrok(resolveExecutable('cursor-agent'), resolveExecutable('grok'));
+}
+
+/** Agent key used for roster, launch, and headroom. `cursor` becomes `grok`
+ *  only when the two binaries are the same file. */
+export function rosterKey(key: string): string {
+  if (key === 'cursor' && cursorAgentFoldsIntoGrok()) return 'grok';
+  return key;
+}
+
 export function isInstalled(agent: AgentConfig): boolean {
+  if (agent.key === 'cursor' && cursorAgentFoldsIntoGrok()) return false;
   return resolveExecutable(agent.interactive[0]) !== null;
 }
 
