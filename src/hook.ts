@@ -26,6 +26,9 @@ export interface HookState {
   lastStateMtimeMs: number;
   lastStateSize: number;
   lastToolUseId?: string | null;
+  /** Stop already asked for a checkpoint at this edit count. A second Stop
+   *  with the same count must be allowed to finish (a read-only /btw cannot write). */
+  stopNudgedEdits?: number | null;
 }
 
 const VALID_HOOK_AGENTS = new Set(['claude', 'agy', 'cursor', 'grok', 'codex']);
@@ -197,6 +200,16 @@ export function isSelfEdit(
   return false;
 }
 
+/** `/btw` is a read-only side question on agy, Claude, and Grok. It cannot write
+ *  `.kala/state.yaml`. Each CLI puts the text on a different field. */
+function isReadOnlySideQuestion(payload: Record<string, unknown>): boolean {
+  for (const key of ['lastUserInput', 'user_prompt', 'userPrompt', 'prompt'] as const) {
+    const raw = payload[key];
+    if (typeof raw === 'string' && /^\/btw\b/i.test(raw.trim())) return true;
+  }
+  return false;
+}
+
 function extractToolUseId(payload: Record<string, unknown>): string | null {
   for (const k of ['tool_use_id', 'toolUseId'] as const) {
     const v = payload[k];
@@ -276,12 +289,16 @@ export function loadHookState(repoDir: string): HookState | null {
     const lastToolUseId = typeof parsed.lastToolUseId === 'string' && parsed.lastToolUseId.trim()
       ? parsed.lastToolUseId
       : null;
+    const stopNudgedEdits = typeof parsed.stopNudgedEdits === 'number' && Number.isFinite(parsed.stopNudgedEdits) && parsed.stopNudgedEdits >= 0
+      ? Math.floor(parsed.stopNudgedEdits)
+      : null;
     return {
       editsSinceCheckpoint: edits,
       lastNudgeAt,
       lastStateMtimeMs,
       lastStateSize,
       lastToolUseId,
+      stopNudgedEdits,
     };
   } catch {
     return null;
@@ -422,6 +439,9 @@ export function evaluateHook(opts: {
     ((opts.agent === 'claude' || opts.agent === 'cursor' || opts.agent === 'grok' || opts.agent === 'codex') && opts.event === 'PostToolUse') ||
     (opts.agent === 'agy' && opts.event === 'PreInvocation')
   ) {
+    if (isReadOnlySideQuestion(opts.payload)) {
+      return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
+    }
     const thresholdMet = state.editsSinceCheckpoint >= config.edit_threshold;
     const ageMet =
       state.editsSinceCheckpoint >= 1 &&
@@ -447,6 +467,16 @@ export function evaluateHook(opts: {
     if (!hookAdapterFor(opts.agent).allowStopNudge(opts.payload)) {
       return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
     }
+    if (isReadOnlySideQuestion(opts.payload)) {
+      return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
+    }
+    // One continue per edit count. A denied write leaves the count unchanged,
+    // and a side question may not set the vendor re-entry flag.
+    if (state.stopNudgedEdits === state.editsSinceCheckpoint) {
+      return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
+    }
+    state.stopNudgedEdits = state.editsSinceCheckpoint;
+    saveHookState(opts.repoDir, state);
     return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
   }
 

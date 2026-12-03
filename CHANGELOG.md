@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A `/btw` side question is read-only, so Kalaga no longer tells it to write `.kala/state.yaml`. The prompt is read from `lastUserInput` (Antigravity), `user_prompt` (Claude), `userPrompt` (Grok), or `prompt` (Codex and Cursor). A second Stop at the same edit count is allowed to finish, instead of continuing until the write succeeds.
+
 ## 0.9.1 — 2026-12-02
 
 - When `cursor-agent` and `grok` are the same executable, Kalaga keeps one Grok Build pool. `kala run cursor`, `kala switch cursor`, and `kala resume cursor` launch `grok`. Status and the picker omit the extra Cursor row. A different `cursor-agent` binary still uses the Cursor adapter, including `~/.cursor` headroom and `.cursor/hooks.json`.

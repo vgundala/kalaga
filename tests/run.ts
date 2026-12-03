@@ -1266,6 +1266,8 @@ await test('K4/K7: exact vendor output schemas & re-entry/termination guards', (
 
   assert.strictEqual(hook.evaluateHook({ agent: 'claude', event: 'Stop', repoDir: r, payload: { stop_hook_active: true } }).shouldNudge, false);
   assert.strictEqual(hook.evaluateHook({ agent: 'claude', event: 'Stop', repoDir: r, payload: { stop_hook_active: false } }).shouldNudge, true);
+  // That Stop consumed the one-shot for this edit count. The agy guard below is independent.
+  hook.saveHookState(r, { editsSinceCheckpoint: 2, lastNudgeAt: null, lastStateMtimeMs: st.mtimeMs, lastStateSize: st.size });
 
   assert.strictEqual(hook.evaluateHook({ agent: 'agy', event: 'PostToolUse', repoDir: r, payload: {} }).shouldNudge, false);
   assert.strictEqual(hook.evaluateHook({ agent: 'agy', event: 'Stop', repoDir: r, payload: { continuationActive: true, terminationReason: 'NO_TOOL_CALL' } }).shouldNudge, false);
@@ -1277,6 +1279,62 @@ await test('K4/K7: exact vendor output schemas & re-entry/termination guards', (
     );
   }
   assert.strictEqual(hook.evaluateHook({ agent: 'agy', event: 'Stop', repoDir: r, payload: { continuationActive: false, terminationReason: 'NO_TOOL_CALL' } }).shouldNudge, true);
+});
+
+await test('agy /btw does not nudge, and a second Stop at the same edit count is allowed to finish', () => {
+  const r = path.join(ROOT, 'agy-btw');
+  fs.mkdirSync(r, { recursive: true });
+  state.saveState(r, state.blankState(r, 'main'));
+  const st = fs.statSync(path.join(r, '.kala', 'state.yaml'));
+  const btw = '/btw what is the approach for rich math content?';
+  hook.saveHookState(r, { editsSinceCheckpoint: 6, lastNudgeAt: null, lastStateMtimeMs: st.mtimeMs, lastStateSize: st.size });
+
+  assert.strictEqual(
+    hook.evaluateHook({ agent: 'agy', event: 'PreInvocation', repoDir: r, payload: { lastUserInput: btw } }).shouldNudge,
+    false,
+  );
+  assert.strictEqual(
+    hook.evaluateHook({
+      agent: 'agy',
+      event: 'Stop',
+      repoDir: r,
+      payload: { continuationActive: false, terminationReason: 'NO_TOOL_CALL', lastUserInput: btw },
+    }).shouldNudge,
+    false,
+  );
+
+  const stop = { continuationActive: false, terminationReason: 'NO_TOOL_CALL' };
+  assert.strictEqual(hook.evaluateHook({ agent: 'agy', event: 'Stop', repoDir: r, payload: stop }).shouldNudge, true);
+  assert.strictEqual(hook.evaluateHook({ agent: 'agy', event: 'Stop', repoDir: r, payload: stop }).shouldNudge, false);
+  assert.strictEqual(hook.loadHookState(r)?.stopNudgedEdits, 6);
+
+  const side = path.join(ROOT, 'side-question');
+  fs.mkdirSync(side, { recursive: true });
+  state.saveState(side, state.blankState(side, 'main'));
+  const sideSt = fs.statSync(path.join(side, '.kala', 'state.yaml'));
+  hook.saveHookState(side, { editsSinceCheckpoint: 3, lastNudgeAt: null, lastStateMtimeMs: sideSt.mtimeMs, lastStateSize: sideSt.size });
+  const btwText = '/btw also check the error handling';
+  for (const [agent, field] of [
+    ['claude', 'user_prompt'],
+    ['grok', 'userPrompt'],
+    ['codex', 'prompt'],
+    ['cursor', 'prompt'],
+  ] as const) {
+    assert.strictEqual(
+      hook.evaluateHook({ agent, event: 'Stop', repoDir: side, payload: { [field]: btwText, stop_hook_active: false, terminationReason: 'NO_TOOL_CALL' } }).shouldNudge,
+      false,
+      `${agent} Stop must not continue a /btw`,
+    );
+  }
+  assert.strictEqual(hook.loadHookState(side)?.stopNudgedEdits ?? null, null);
+  assert.strictEqual(
+    hook.evaluateHook({ agent: 'claude', event: 'Stop', repoDir: side, payload: { stop_hook_active: false } }).shouldNudge,
+    true,
+  );
+  assert.strictEqual(
+    hook.evaluateHook({ agent: 'grok', event: 'Stop', repoDir: side, payload: { stopHookActive: false, reason: 'end_turn' } }).shouldNudge,
+    false,
+  );
 });
 
 await test('K8: concurrent saveHookState calls remain intact without leaving temp files', async () => {
@@ -2189,6 +2247,7 @@ await test('K25/K26: workspace_roots/workspaceRoot resolution, schemas, overlap 
   assert.strictEqual(hook.evaluateHook({ agent: 'cursor', event: 'Stop', repoDir: r, payload: { stop_hook_active: false, loop_count: 0 } }).shouldNudge, true);
   assert.strictEqual(hook.evaluateHook({ agent: 'cursor', event: 'Stop', repoDir: r, payload: { stop_hook_active: false, loop_count: 1 } }).shouldNudge, false);
   assert.strictEqual(hook.evaluateHook({ agent: 'cursor', event: 'Stop', repoDir: r, payload: { status: 'aborted' } }).shouldNudge, false);
+  hook.saveHookState(r, { editsSinceCheckpoint: 2, lastNudgeAt: null, lastStateMtimeMs: st.mtimeMs, lastStateSize: st.size, lastToolUseId: null });
   assert.strictEqual(hook.evaluateHook({ agent: 'grok', event: 'Stop', repoDir: r, payload: { reason: 'end_turn', stopHookActive: false } }).shouldNudge, true);
   assert.strictEqual(hook.evaluateHook({ agent: 'grok', event: 'Stop', repoDir: r, payload: { reason: 'shutdown', stopHookActive: false } }).shouldNudge, false);
   assert.strictEqual(hook.evaluateHook({ agent: 'grok', event: 'Stop', repoDir: r, payload: { reason: 'channel_closed', stopHookActive: false } }).shouldNudge, false);
