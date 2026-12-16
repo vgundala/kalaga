@@ -19,7 +19,7 @@ Kalaga is the handoff layer that came out of that. Switching tools by hand means
 | **License** | MIT |
 | **Runtime** | Node.js ≥ 22.18 (LTS 22 / 24 / 26) |
 | **Agents** | Antigravity (`agy`) · Grok Build (`grok`, and `cursor-agent` when it is the same executable) · Claude Code · OpenAI Codex (`codex`) |
-| **Install** | Source symlink / `node bin/kala`, or `npm install` from a packed tarball |
+| **Install** | `npm install -g kalaga`, or source symlink / `node bin/kala` |
 
 ## Requirements
 
@@ -29,7 +29,21 @@ Kalaga is the handoff layer that came out of that. Switching tools by hand means
 
 ## Install
 
-### Linux / macOS
+### npm
+
+```sh
+npm install -g kalaga
+kala --version
+```
+
+`npx kalaga` works as a one-off trial.
+
+**Node version:** the packed install runs basic commands (`--version`, `status`)
+on older Node, but the Grok and Codex session readers need `node:sqlite`
+(Node 22.5+), and running from a git checkout needs **22.18+** to strip
+TypeScript. Use Node 22 LTS or newer for the full CLI.
+
+### Linux / macOS (from source)
 
 ```sh
 git clone https://github.com/vgundala/kalaga.git
