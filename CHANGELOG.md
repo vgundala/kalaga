@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.3 — 2026-12-16
+
+- The post-exit trap no longer fabricates a limit hit from a store-tail scan. Both tail scans (`refreshState` and the recover path) ran with an unknown exit code, and the false-positive filters only applied to a clean exit — so a recovered provider 429, a compaction/retry notice, or error text the agent merely read from a log could be recorded as `<agent> limit hit` and written into `.kala/state.yaml`. A null exit code is now treated as a tail scan and filtered like a clean exit; explicit vendor limits, error-anchored lines, and definite non-zero exits still match.
 
 - A `/btw` side question is read-only, so Kalaga no longer tells it to write `.kala/state.yaml`. The prompt is read from `lastUserInput` (Antigravity), `user_prompt` (Claude), `userPrompt` (Grok), or `prompt` (Codex and Cursor). A second Stop at the same edit count is allowed to finish, instead of continuing until the write succeeds.
 
