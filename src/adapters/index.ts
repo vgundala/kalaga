@@ -4,6 +4,7 @@ import { claudeAdapter } from './claude.ts';
 import { codexAdapter } from './codex.ts';
 import { cursorAdapter } from './cursor.ts';
 import { grokAdapter } from './grok.ts';
+import { piAdapter } from './pi.ts';
 import type { VendorAdapter } from './types.ts';
 
 const ADAPTERS: Record<AgentKey, VendorAdapter> = {
@@ -12,9 +13,10 @@ const ADAPTERS: Record<AgentKey, VendorAdapter> = {
   grok: grokAdapter,
   claude: claudeAdapter,
   codex: codexAdapter,
+  pi: piAdapter,
 };
 
-export const AGENT_ORDER: AgentKey[] = ['agy', 'cursor', 'grok', 'claude', 'codex'];
+export const AGENT_ORDER: AgentKey[] = ['agy', 'cursor', 'grok', 'claude', 'codex', 'pi'];
 
 export function adapterFor(key: string): VendorAdapter {
   const a = ADAPTERS[key as AgentKey];
@@ -31,8 +33,9 @@ export const AGENTS: Record<AgentKey, AgentConfig> = Object.fromEntries(
 export function loadAgents(): Record<AgentKey, AgentConfig> {
   return Object.fromEntries(
     AGENT_ORDER.map((k) => {
-      const src = AGENTS[k];
-      return [k, { ...src, limitPatterns: [...src.limitPatterns], store: { ...src.store } }];
+      // Deep copy: a caller that pushes into `headless` or `trustFlags` of the
+      // loaded copy must not corrupt the built-in roster (it shares no arrays).
+      return [k, structuredClone(AGENTS[k])];
     }),
   ) as Record<AgentKey, AgentConfig>;
 }

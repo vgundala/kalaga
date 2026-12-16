@@ -1,7 +1,7 @@
 {
   "name": "kalaga",
-  "version": "0.9.1",
-  "description": "Kalaga (Telugu: a mix/blending) — local handoff across AI coding CLIs (Antigravity/agy, Grok Build, Claude, Codex) when a usage limit hits.",
+  "version": "0.9.4",
+  "description": "Kalaga (Telugu: a mix/blending) \u2014 local handoff across AI coding CLIs (Antigravity/agy, Grok Build, Claude, Codex, Pi) when a usage limit hits.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -40,7 +40,7 @@
     "quota",
     "local-first"
   ],
-  "author": "Vinay Gundala (Infoverse Data LLC)",
+  "author": "Vinay Gundala",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/vgundala/kalaga.git"

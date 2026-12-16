@@ -4,6 +4,7 @@ import { claudeHook } from './claude-hook.ts';
 import { codexHook } from './codex-hook.ts';
 import { cursorHook } from './cursor-hook.ts';
 import { grokHook } from './grok-hook.ts';
+import { piHook } from './pi-hook.ts';
 
 const HOOKS = {
   agy: agyHook,
@@ -11,6 +12,7 @@ const HOOKS = {
   grok: grokHook,
   claude: claudeHook,
   codex: codexHook,
+  pi: piHook,
 };
 
 export type HookPolicy = (typeof HOOKS)[AgentKey];

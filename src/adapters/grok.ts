@@ -153,7 +153,6 @@ const config: AgentConfig = {
   trustFlags: [],
   headless: ['--permission-mode', 'plan', '--output-format', 'plain', '--reasoning-effort', 'low', '--max-turns', '1', '-p'],
   resumeByIdPrefix: ['-r'],
-  ceiling: 250_000,
   limitPatterns: [...LIMIT_PATTERNS],
   store: { kind: 'sqlite' },
 };

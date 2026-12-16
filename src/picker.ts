@@ -51,7 +51,8 @@ export async function pick(recs: Recommendation[], ledger: AgentUsage[], dead: s
   recs.forEach((r, i) => {
     const u = byKey[r.agent];
     const star = i === 0 ? '*' : ' ';
-    const head = u ? `${fmtRemain(u.remaining)} left` : 'unknown';
+    // FEAT-012 U4: measured usage, not a "left" figure.
+    const head = u ? `${fmtRemain(u.tokens)} tok${u.sessions ? ` · ${u.sessions} sess` : ''}` : 'unknown';
     lines.push(`  ${star} [${i + 1}] ${r.agent.padEnd(8)} ${head.padEnd(14)} ${r.reason}`);
   });
   if (dead) {

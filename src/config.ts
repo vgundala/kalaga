@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 
-export type AgentKey = 'agy' | 'cursor' | 'grok' | 'claude' | 'codex';
+export type AgentKey = 'agy' | 'cursor' | 'grok' | 'claude' | 'codex' | 'pi';
 
 export interface AgentConfig {
   key: AgentKey;
@@ -23,9 +23,9 @@ export interface AgentConfig {
   headlessResumePrefix?: string[];
   /** Flags to skip the per-directory "trust this workspace" prompt. */
   trustFlags: string[];
-  /** Per-usage-window ceiling in tokens, for the headroom/freshness estimate. */
-  ceiling: number;
-  /** Error signatures that mean "this agent is out of quota for now". */
+  /** Error signatures that mean "this agent is out of quota for now".
+   *  FEAT-012: there is no ceiling. A limit hit is the trigger, and it is not
+   *  predictable from token counts, so nothing here estimates remaining quota. */
   limitPatterns: string[];
   /** How the ledger finds this agent's session store.
    *  jsonl/sqlite → exact token heads where available; meta → session discovery
@@ -38,8 +38,8 @@ export interface AgentConfig {
 
 export { LIMIT_PATTERNS } from './limits.ts';
 
-// Tokens remaining before the bottom bar starts warning.
-export const WARN_THRESHOLD = 15_000;
+// FEAT-012: WARN_THRESHOLD and the freshness verdict are gone. Kalaga reports
+// measured usage and lets the limit-hit signal drive handoff.
 
 // OPS-001 O8 (W3/R2): max cursor meta.json files inspected per walk — shared
 // by the ledger (usage) and the trap (session tail) so neither is unbounded.
@@ -237,8 +237,23 @@ export function resolveExecutable(cmd: string): string | null {
     }
   }
   if (!r && cmd === 'grok') r = grokHomeFallback();
+  // FEAT-011 P6: pi is usually nvm-scoped, so a shell without nvm sourced hides
+  // it. An explicit override beats a silent disappearance from the roster.
+  if (!r && cmd === 'pi') r = piBinOverride();
   resolvedCache.set(cmd, r);
   return r;
+}
+
+/** PI_BIN / KALA_PI_BIN: absolute path to the pi executable, for machines
+ *  where pi is not on PATH (nvm, per-shell installs). */
+export function piBinOverride(): string | null {
+  for (const key of ['KALA_PI_BIN', 'PI_BIN']) {
+    const env = process.env[key]?.trim();
+    if (!env) continue;
+    const abs = path.isAbsolute(env) ? env : path.resolve(env);
+    if (realIfRunnable(abs)) return realIfRunnable(abs);
+  }
+  return null;
 }
 
 function grokHomeFallback(): string | null {
@@ -326,9 +341,10 @@ export function claudeSessionFiles(repoDir: string): string[] {
   } catch { return []; }
 }
 
+export { USAGE_MAX_BYTES } from './adapters/store-shared.ts';
+
 /** SEC-001 R1: read only the trailing `maxBytes` of a file — never an
  *  unbounded readFileSync on a huge session log. */
-export const USAGE_MAX_BYTES = 8 * 1024 * 1024;
 export function tailBytes(file: string, maxBytes: number): string {
   const st = fs.statSync(file);
   const start = Math.max(0, st.size - maxBytes);
