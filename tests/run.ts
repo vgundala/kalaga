@@ -3301,7 +3301,7 @@ await test('FEAT-014: a state with no summary does not block a handoff (the ques
   s.owner = 'claude';
   s.next_step = 'wire the picker';
   state.saveState(repo, s);
-  const res = runKala(['switch', 'grok'], repo, { PATH: `${binDir}:${process.env.PATH ?? ''}` });
+  const res = runKala(['switch', 'grok'], repo, { PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` });
   assert.strictEqual(res.status ?? 1, 0, `switch must not be blocked by a missing summary: ${res.stderr}`);
   assert.ok(!/refus|not switched|not approved/i.test(res.stderr), `no gate language: ${res.stderr}`);
   assert.ok(!/approve the next step|proceed\? \[Enter/.test(res.stderr), `kalaga asked nothing: ${res.stderr}`);
