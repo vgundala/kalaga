@@ -2,7 +2,9 @@
 
 This repo uses **`.kala/state.yaml`** as the only handoff / working-memory contract across CLIs.
 
-Maintain `.kala/state.yaml` as you work. Before you stop or hit a limit, update: goal, done (bullets of what landed), next_step (one action), notes, and negative_constraints (failures not to repeat). The next agent will only see that file plus a short inject.
+Maintain `.kala/state.yaml` as you work. Before you stop or hit a limit, update: goal, summary (what you actually did, in your own words), done (bullets of what landed), next_step (one action), notes, and negative_constraints (failures not to repeat). The next agent will only see that file plus a short inject.
+
+Pick up `next_step` as recorded. If the work is about to change direction from it, **pause and get the user's approval before acting** — do not silently pick a new direction.
 
 `.kala/state.yaml` is a handoff record, not a task list. If you were **not** started by `kala` (no handoff inject) and the user has not asked you to continue, read it for context only — do not start executing `next_step`, and do not report progress against it. When Kalaga launches you with a handoff inject, `next_step` is the work to pick up.
 

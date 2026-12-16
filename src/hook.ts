@@ -340,7 +340,10 @@ export function buildNudgeText(editsSinceCheckpoint: number): string {
     ? Math.max(0, Math.min(999_999, Math.floor(editsSinceCheckpoint)))
     : 0;
   const unit = n === 1 ? 'edit' : 'edits';
-  return `[kalaga] .kala/state.yaml is stale (${n} ${unit} since last update). Before continuing, update done, next_step, and negative_constraints in .kala/state.yaml so handoff state stays current.`;
+  // FEAT-014: the nudge asks for the summary too, and repeats the pause — this
+  // is the message an agent actually reads mid-session. Kept under the 250-char
+  // template cap (K8): it has to fit in a hook response, not read like a memo.
+  return `[kalaga] .kala/state.yaml is stale (${n} ${unit} since last update). Update summary, done, next_step, and negative_constraints. Changing direction from next_step? Pause for the user's approval first.`;
 }
 
 export function evaluateHook(opts: {

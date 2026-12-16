@@ -9,6 +9,16 @@ import { AGENT_ORDER, stateFile } from '../config.ts';
 import { isValidSessionId } from '../util/sessionid.ts';
 import { consumeIndentedBlock, isYamlBlockIndicator, parseYamlInlineList, parseYamlScalar, renderYamlBlock, toYaml } from '../util/yaml.ts';
 
+/** FEAT-014: the direction-change pause. It is an AGENT-facing contract, not a
+ *  kalaga-side block: kalaga never stops a launch and never invents a summary.
+ *  Reading the state and acting on it is fine — silently picking a NEW
+ *  direction is not. The agent pauses, says what it is about to do differently,
+ *  and waits for the user. This travels with the state file itself, so a CLI
+ *  that only ever opens `.kala/state.yaml` still sees it. */
+export const DIRECTION_PAUSE_ORDER =
+  'If the work is about to change direction from next_step, pause and get the '
+  + "user's approval before acting — do not silently pick a new direction.";
+
 export interface SessionRecord {
   id: string;        // vendor-native resume token (Claude: uuid, no .jsonl)
   at: string;        // ISO when captured
@@ -16,6 +26,11 @@ export interface SessionRecord {
 
 export interface HandoffState {
   goal: string;
+  /** FEAT-014: what this agent actually did, in its own words. Optional and
+   *  self-authored — kalaga never requires it from the previous session and
+   *  never writes one itself. Shown in `kala status` and the handoff inject
+   *  when present. It is a record, not a goal, and never overwrites `goal`. */
+  summary: string;
   status: 'IN_PROGRESS' | 'COMPLETED' | 'BLOCKED';
   owner: string | null;          // agent key that last owned the work
   branch: string | null;
@@ -35,6 +50,7 @@ export interface HandoffState {
 export function blankState(repoDir: string, branch: string | null): HandoffState {
   return {
     goal: 'not captured yet — tell the coding CLI what you want; Kalaga extracts into this file',
+    summary: '',
     status: 'IN_PROGRESS',
     owner: null,
     branch,
@@ -104,7 +120,7 @@ function parseSessions(raw: string): Record<string, SessionRecord | undefined> {
  *  own files; if the user hand-edits it into something fancy we fall back to
  *  blank state rather than crashing. */
 const SCHEMA_KEYS = new Set([
-  'goal', 'status', 'owner', 'branch', 'updated', 'modified_files',
+  'goal', 'summary', 'status', 'owner', 'branch', 'updated', 'modified_files',
   'negative_constraints', 'done', 'next_step', 'notes', 'sessions',
 ]);
 const LIST_KEYS = new Set(['modified_files', 'negative_constraints', 'done']);
@@ -332,6 +348,7 @@ export function loadState(repoDir: string): HandoffState | null {
   const owner = orNull(top.owner);
   return {
     goal: top.goal ?? '',
+    summary: top.summary ?? '',
     status: normalizeStatus(top.status),
     // owner is interpolated into the handoff prompt — only known
     // agent keys are trustworthy; anything else (poisoned state) → null.
@@ -373,8 +390,13 @@ export function saveState(repoDir: string, s: HandoffState): void {
   for (const [k, v] of Object.entries(s.sessions ?? {})) if (v?.id && v?.at) sessions[k] = v;
   let out = `# kalaga handoff state — read this before acting.\n`;
   out += `# written by: ${s._source ?? 'kalaga'} at ${s.updated}\n`;
+  // FEAT-014: the contract rides in the file, so a CLI that opens only this
+  // file (no kalaga inject) still sees what it owes and when to pause.
+  out += `# Contract: record summary (what you did) and next_step (one action).\n`;
+  out += `# ${DIRECTION_PAUSE_ORDER}\n`;
   out += toYaml({
     goal: s.goal,
+    summary: s.summary ?? '',
     status: s.status,
     owner: s.owner,
     branch: s.branch,

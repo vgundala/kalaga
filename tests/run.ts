@@ -3184,6 +3184,161 @@ await test('FEAT-012: crust handoff state is detected without reading the archiv
   assert.deepStrictEqual(state.externalStateFiles(r), ['.pi/.crust-auto-state.yaml']);
 });
 
+section('FEAT-014: summary + direction-change pause (agent-facing, never a kalaga block)');
+
+await test('FEAT-014: summary round-trips through state and is optional', () => {
+  const r = path.join(ROOT, 'f014-roundtrip');
+  fs.mkdirSync(r, { recursive: true });
+  const s = state.blankState(r, 'main');
+  assert.strictEqual(s.summary, '', 'a fresh state has no summary — nothing is required from the previous session');
+  state.saveState(r, s);
+  assert.strictEqual(state.loadState(r)?.summary, '', 'empty summary survives the round trip');
+
+  s.summary = 'Landed the pi adapter; 134 tests green.';
+  state.saveState(r, s);
+  assert.strictEqual(state.loadState(r)?.summary, s.summary);
+  const raw = fs.readFileSync(path.join(r, '.kala', 'state.yaml'), 'utf8');
+  assert.ok(/\nsummary: /m.test(raw), 'summary is a real key in the file');
+});
+
+await test('FEAT-014: the contract rides in the state file header', () => {
+  const r = path.join(ROOT, 'f014-header');
+  fs.mkdirSync(r, { recursive: true });
+  const s = state.blankState(r, 'main');
+  s.goal = 'ship the relay';
+  state.saveState(r, s);
+  const raw = fs.readFileSync(path.join(r, '.kala', 'state.yaml'), 'utf8');
+  assert.ok(/^# Contract: /m.test(raw), 'header states what the reader owes');
+  assert.ok(/pause and get the user's approval/.test(raw), 'header carries the direction-change pause');
+  // A CLI that opens only this file, with no kalaga inject, still sees the order.
+  assert.ok(raw.includes(state.DIRECTION_PAUSE_ORDER));
+});
+
+await test('FEAT-014: standing orders ask for a summary and name the pause', async () => {
+  const p = await import(srcUrl('prompt.ts'));
+  assert.ok(/summary/.test(p.STANDING_ORDERS), 'standing orders ask for summary');
+  assert.ok(/pause/.test(p.STANDING_ORDERS) && /approval/.test(p.STANDING_ORDERS), 'standing orders name the pause');
+  assert.ok(p.STANDING_ORDERS.includes(state.DIRECTION_PAUSE_ORDER), 'one source of truth for the pause');
+});
+
+await test('FEAT-014: inject shows the summary when present, omits it when blank', () => {
+  const r = path.join(ROOT, 'f014-inject');
+  fs.mkdirSync(r, { recursive: true });
+  const s = state.blankState(r, 'main');
+  s.goal = 'ship the relay';
+  s.next_step = 'wire the picker';
+  const blank = handoffInject(s, false, 'grok');
+  assert.ok(!/Summary \(/.test(blank), 'no summary line when there is nothing to summarize');
+
+  s.summary = 'Landed the adapter; tests green.\x1b[31mred\x1b[0m';
+  const withSum = handoffInject(s, false, 'grok');
+  assert.ok(/Summary \(what grok did\): /.test(withSum), 'summary names who wrote it');
+  assert.ok(!withSum.includes('\x1b['), 'summary is sanitized like every other field');
+  assert.ok(!/Summary/.test(handoffInject({ ...s, summary: '   ' }, false, 'grok')), 'whitespace-only summary is omitted');
+});
+
+await test('FEAT-014: summaryHint is capped and sanitized', async () => {
+  const p = await import(srcUrl('prompt.ts'));
+  assert.strictEqual(p.summaryHint(null), null);
+  assert.strictEqual(p.summaryHint({ summary: '  ' }), null, 'blank summary prints nothing');
+  const long = p.summaryHint({ summary: 'x'.repeat(900) });
+  assert.ok(long && long.length <= 'summary: '.length + 201, 'hint is capped');
+  assert.ok(!long!.includes('\x1b'), 'hint is sanitized');
+});
+
+await test('FEAT-014: live-ask can author the summary, capped and sanitized', async () => {
+  const patch = liveask.parseLiveAskYaml('goal: ship it\nsummary: landed the ledger\nnext_step: publish');
+  assert.strictEqual(patch.summary, 'landed the ledger');
+  assert.ok(/summary/.test(liveask.LIVE_ASK_PROMPT), 'the live-ask prompt asks for summary');
+  const capped = liveask.sanitizeLiveAskPatch({ summary: 'y'.repeat(900) });
+  assert.ok((capped.summary ?? '').length <= 400, `summary is capped (${capped.summary?.length})`);
+  assert.ok(capped.summary!.endsWith('…'), 'an over-long summary is truncated, not dropped');
+});
+
+await test('FEAT-014: the stale-state nudge asks for a summary and stays under the template cap', () => {
+  const text = hook.buildNudgeText(7);
+  assert.ok(/summary/.test(text), 'nudge asks for the summary');
+  assert.ok(/Pause for the user's approval/.test(text), 'nudge repeats the pause');
+  assert.ok(text.length < 250, `nudge stays small (${text.length})`);
+});
+
+await test('FEAT-014: the approval question accepts more than Yes/No', async () => {
+  const s = await import(srcUrl('steer.ts'));
+  // Enter / y approve as recorded — no alternate direction invented.
+  assert.deepStrictEqual(s.interpretSteer(''), { stay: false, alternate: null });
+  assert.deepStrictEqual(s.interpretSteer('  y  '), { stay: false, alternate: null });
+  // Anything else is a direction, not a decline.
+  assert.deepStrictEqual(s.interpretSteer('ship the docs instead'),
+    { stay: false, alternate: 'ship the docs instead' });
+  assert.deepStrictEqual(s.interpretSteer('1'), { stay: false, alternate: '1' });
+  // An explicit decline is the only way to stay.
+  for (const q of ['q', 'n', 'no', 'exit']) assert.strictEqual(s.interpretSteer(q).stay, true, `${q} stays`);
+  // Sanitized and capped like every other untrusted field.
+  const long = s.interpretSteer('a'.repeat(900));
+  assert.ok((long.alternate ?? '').length <= 301, 'alternate direction is capped');
+  assert.ok(!s.interpretSteer('red\x1b[31m').alternate!.includes('\x1b'), 'alternate is sanitized');
+});
+
+await test('FEAT-014: the question shows what is being approved', async () => {
+  const s = await import(srcUrl('steer.ts'));
+  const lines = s.steerLines('wire the picker', 'grok');
+  assert.ok(lines.join('\n').includes('wire the picker'), 'shows the recorded next step');
+  assert.ok(lines.join('\n').includes('recorded by grok'), 'names who recorded it');
+  assert.ok(/Enter = yes/.test(lines.join('\n')), 'the answer space is wider than Yes/No');
+});
+
+await test('FEAT-014: off-TTY the question is skipped and the taker proceeds', async () => {
+  const s = await import(srcUrl('steer.ts'));
+  let asked = false;
+  const res = await s.askSteer({ nextStep: 'wire the picker', owner: 'grok', isTTY: false, ask: async () => { asked = true; return 'q'; } });
+  assert.deepStrictEqual(res, { stay: false, alternate: null }, 'a script cannot be blocked by a question');
+  assert.strictEqual(asked, false, 'nothing is read from a non-TTY stdin');
+});
+
+await test('FEAT-014: a typed alternate direction is recorded, not invented', async () => {
+  const s = await import(srcUrl('steer.ts'));
+  const out: string[] = [];
+  const res = await s.askSteer({
+    nextStep: 'wire the picker', owner: 'grok', isTTY: true,
+    ask: async () => 'land the release notes first',
+    write: (x) => out.push(x),
+  });
+  assert.deepStrictEqual(res, { stay: false, alternate: 'land the release notes first' }, "the user's words, verbatim");
+  assert.ok(out.join('').includes('wire the picker'), 'the question was shown before answering');
+});
+
+await test('FEAT-014: nothing worth approving is not asked about', async () => {
+  const s = await import(srcUrl('steer.ts'));
+  assert.strictEqual(s.hasSteerableStep(''), false);
+  assert.strictEqual(s.hasSteerableStep('   '), false);
+  assert.strictEqual(s.hasSteerableStep('read the repo, then ask the user what to do'), false, 'the placeholder is not a direction');
+  assert.strictEqual(s.hasSteerableStep('publish 0.9.4'), true);
+});
+
+await test('FEAT-014: a state with no summary does not block a handoff (the question is not a gate)', () => {
+  const repo = path.join(ROOT, 'f014-nogate');
+  const binDir = path.join(ROOT, 'f014-bin');
+  const ownerMarker = path.join(ROOT, 'f014-called');
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  writeStubCmd(path.join(binDir, 'claude'), 'process.exit(0);\n');
+  // grok is the taker, so grok is the binary that must be reached.
+  writeStubCmd(path.join(binDir, 'grok'),
+    `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(ownerMarker)}, 'called'); process.exit(0);\n`);
+  const s = state.blankState(repo, 'main');
+  s.goal = 'ship the relay';
+  s.owner = 'claude';
+  s.next_step = 'wire the picker';
+  state.saveState(repo, s);
+  const res = runKala(['switch', 'grok'], repo, { PATH: `${binDir}:${process.env.PATH ?? ''}` });
+  assert.strictEqual(res.status ?? 1, 0, `switch must not be blocked by a missing summary: ${res.stderr}`);
+  assert.ok(!/refus|not switched|not approved/i.test(res.stderr), `no gate language: ${res.stderr}`);
+  assert.strictEqual(state.loadState(repo)?.owner, 'grok', 'owner still moves');
+  assert.ok(fs.existsSync(ownerMarker), 'the taker still launched');
+});
+
+
 console.log(`\n${fail ? `\x1b[31m${fail} failed\x1b[0m, ` : ''}${pass} passed`);
 fs.rmSync(ROOT, { recursive: true, force: true });
 process.exit(fail ? 1 : 0);
