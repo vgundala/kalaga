@@ -157,7 +157,7 @@ a limit assumption nobody saw.
 
 **Cross-agent launches** receive a sanitized protocol inject (goal, done, next, avoid, standing orders). Optional `inject_rich_prompt: true` in `~/.kala/config.yaml` adds notes and modified files (also sanitized).
 
-**Approval before the taker starts (`FEAT-014`):** at a handoff seam Kalaga shows the recorded `next_step` and asks before launching. **Enter approves**; **typed text is an alternate direction** and becomes the new `next_step`; `q` stays put. It is a question, not a gate — off a TTY (scripts, CI, pipes) it is skipped and the taker launches with whatever the state says, and a state with no summary hands off exactly as before. The agent is told the same rule from the other side: the standing orders (and the header comment in `.kala/state.yaml` itself) say that if the work is about to change direction from `next_step`, pause and ask you before acting, and record `summary` + `next_step` on the way out.
+**Approval before the taker starts (`FEAT-014`):** one sentence in the header of `.kala/state.yaml` — *"Summarize what you did, show next_step to the user, and ask for approval or an override — they may type their own next step. If the direction changes mid-task, pause and ask before acting."* Kalaga asks nothing; the **next agent** asks you, in its own UI, before it begins. The same sentence rides in the standing orders, so the file and the inject cannot disagree.
 
 **Live-ask:** `kala switch` may ask the previous agent for a YAML update when Kalaga still has a fresh session id for that agent (headless, 30 second timeout). The call resumes that session and passes the vendor trust flag when this directory already has a Kalaga grant. A limit exit does not ask the agent that just ran out. If the ask fails, the existing state stays.
 
@@ -256,7 +256,7 @@ Internal build/certify records (optional): [docs/specs/history/](docs/specs/hist
 
 - **Interactive TTY first** — never pipe the live agent UI for limit detection
 - **Human confirms the taker** — no silent auto-handoff of interactive sessions
-- **Approval, not a gate** — the taker proceeds with the recorded plan unless you type a different direction
+- **Approval, not a gate** — the taker asks you before starting; you approve, or type your own next step
 - **Zero runtime dependencies** — Node standard library only
 - **Honest headroom** — label logged vs estimated usage clearly
 

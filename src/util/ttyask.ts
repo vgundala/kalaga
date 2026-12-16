@@ -80,19 +80,3 @@ export function readSingleKeyOrLine(): Promise<string> {
 }
 
 
-/** FEAT-014: read ONE LINE of free text (cooked mode). The single-key reader
- *  above cannot collect a sentence, and the approval question needs one: the
- *  answer may be an alternate direction, not a keystroke. Left in a sane state
- *  for whatever child process launches next. */
-export async function readLine(): Promise<string> {
-  const rl = createInterface({ input: process.stdin, output: process.stderr, terminal: false });
-  try {
-    return await new Promise<string>((resolve) => {
-      rl.once('line', (line) => resolve(line));
-      rl.once('close', () => resolve(''));
-      rl.once('SIGINT', () => { rl.close(); resolve(''); });
-    });
-  } finally {
-    rl.close();
-  }
-}

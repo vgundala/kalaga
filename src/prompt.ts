@@ -8,7 +8,7 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { AGENT_ORDER, kalagaHome } from './config.ts';
 import type { HandoffState } from './state/state.ts';
-import { DIRECTION_PAUSE_ORDER } from './state/state.ts';
+import { STATE_CONTRACT } from './state/state.ts';
 
 export const FIELD_MAX = {
   goal: 1000, next_step: 500, notes: 2000, summary: 400,
@@ -36,7 +36,7 @@ export const STANDING_ORDERS = [
   'what landed), next_step (one action), notes, and negative_constraints',
   '(failures not to repeat). The next agent will only see that file plus a',
   'short inject.',
-  DIRECTION_PAUSE_ORDER,
+  STATE_CONTRACT,
 ].join(' ');
 
 /** Strip terminal escapes, C0/C1 controls (keep \n \t), bidi overrides, and DEL.

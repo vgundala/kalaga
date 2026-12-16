@@ -9,15 +9,14 @@ import { AGENT_ORDER, stateFile } from '../config.ts';
 import { isValidSessionId } from '../util/sessionid.ts';
 import { consumeIndentedBlock, isYamlBlockIndicator, parseYamlInlineList, parseYamlScalar, renderYamlBlock, toYaml } from '../util/yaml.ts';
 
-/** FEAT-014: the direction-change pause. It is an AGENT-facing contract, not a
- *  kalaga-side block: kalaga never stops a launch and never invents a summary.
- *  Reading the state and acting on it is fine — silently picking a NEW
- *  direction is not. The agent pauses, says what it is about to do differently,
- *  and waits for the user. This travels with the state file itself, so a CLI
- *  that only ever opens `.kala/state.yaml` still sees it. */
-export const DIRECTION_PAUSE_ORDER =
-  'If the work is about to change direction from next_step, pause and get the '
-  + "user's approval before acting — do not silently pick a new direction.";
+/** FEAT-014: the whole feature is one sentence, and it lives in the state file.
+ *  Kalaga does not ask the user anything — the sentence tells the agent to ask,
+ *  in the agent's own UI, and to accept an override. One constant, reused by the
+ *  standing orders, so the file and the inject can never disagree. */
+export const STATE_CONTRACT =
+  'Summarize what you did, show next_step to the user, and ask for approval or '
+  + 'an override — they may type their own next step. If the direction changes '
+  + 'mid-task, pause and ask before acting.';
 
 export interface SessionRecord {
   id: string;        // vendor-native resume token (Claude: uuid, no .jsonl)
@@ -392,8 +391,7 @@ export function saveState(repoDir: string, s: HandoffState): void {
   out += `# written by: ${s._source ?? 'kalaga'} at ${s.updated}\n`;
   // FEAT-014: the contract rides in the file, so a CLI that opens only this
   // file (no kalaga inject) still sees what it owes and when to pause.
-  out += `# Contract: record summary (what you did) and next_step (one action).\n`;
-  out += `# ${DIRECTION_PAUSE_ORDER}\n`;
+  out += `# Contract: ${STATE_CONTRACT}\n`;
   out += toYaml({
     goal: s.goal,
     summary: s.summary ?? '',

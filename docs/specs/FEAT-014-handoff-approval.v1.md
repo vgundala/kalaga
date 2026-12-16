@@ -1,4 +1,4 @@
-# FEAT-014 — Handoff Approval Question + Direction-Change Pause
+# FEAT-014 — Approval Question, Asked by the Agent
 
 | Field | Value |
 |-------|-------|
@@ -17,30 +17,22 @@
 
 A taker reading `.kala/state.yaml` and **plowing through with the recorded
 `next_step` is the right behaviour** — that is the whole point of the handoff.
-What was missing is the one moment where the user can say *"not that — do this
-instead"*. Today the taker starts before anyone is asked, so a changed direction
-is discovered minutes later, in the wrong CLI, with the wrong context.
+What was missing is the moment where the user can say *"not that — do this
+instead"*, before the work starts.
 
-Two things follow, at different layers:
+**All Kalaga has to do is add one sentence to the state file.** It does not ask
+the user anything: the sentence tells the agent to summarize what it did, show
+`next_step`, and ask for approval or an override — the user may type their own
+next step. The agent asks, in its own UI.
 
-1. **Kalaga asks, at the handoff seam.** It shows the recorded next step and
-   asks for approval — with an answer space wider than Yes/No. Enter approves;
-   **typed text is an alternate direction** and becomes the next step; `q` stays.
-   It is a question, never a gate: off-TTY it is skipped and the taker launches
-   with whatever the state says.
-2. **The agent is told, in the standing orders.** If the work is about to change
-   direction from `next_step`, the agent pauses and asks the user before acting,
-   and records `summary` (what it did) plus `next_step` on the way out.
-
-Kalaga records the user's words; it never invents a direction and never authors
-a summary.
-
-> **Correction (2026-12-16).** This was first built as a hard gate: a missing
-> summary blocked `kala switch` / the post-exit handoff until the user typed one.
-> Wrong shape twice over — the state does not have to carry a summary forward,
-> and a refusal is not an approval question. The gate is gone. What remains is
-> the question above, plus the agent-facing order. A test pins that a
-> summary-less state still hands off and launches.
+> **Corrections (2026-12-16).** Built twice wrong before landing. First pass: a
+> hard gate — a missing summary blocked the launch until the user typed one.
+> Second pass: a Kalaga-side terminal prompt (`approve the next step … proceed?
+> [Enter = yes · type an alternate direction · q = stay]`), which is an
+> unreadable prompt drawn in the wrong surface, moments before the terminal is
+> handed to a child process. Both were rejected. What remains is one sentence,
+> written into the state file and reused by the standing orders. A test asserts
+> Kalaga renders no approval prompt of its own.
 
 ---
 
@@ -48,26 +40,22 @@ a summary.
 
 **In:**
 
-- The **approval question** at a handoff seam: recorded next step shown, Enter
-  approves, free text is an alternate direction, `q`/`n` stays.
-- Recording a user-typed alternate direction as `next_step` (the user's words,
-  verbatim, sanitized and capped).
-- A `summary` field in the handoff state schema — optional, self-authored.
-- The contract in the **state file header**, so a CLI that opens only
-  `.kala/state.yaml` sees what it owes without a Kalaga inject.
-- `summary` in the standing orders, the handoff inject, the stale-state nudge,
-  the live-ask prompt, and `kala status`.
-- The direction-change pause, stated once (`DIRECTION_PAUSE_ORDER`) and reused.
+- `STATE_CONTRACT` — one sentence, written as a `#` comment in the header of
+  `.kala/state.yaml`, and reused verbatim by `STANDING_ORDERS`.
+- A `summary` field in the handoff state schema — optional, self-authored, and
+  shown in the inject and `kala status` when present.
+- The stale-state nudge asking for `summary` and repeating the pause.
+- Live-ask being able to author `summary`.
 
 **Out:**
 
-- Any block on launching for want of a summary or an approval. Only an explicit
-  decline stays put.
+- Any Kalaga-side prompt, question, or gate at a handoff seam. No stdin read
+  before launch, no `steer`/`gate` module.
+- Any block on launching for want of a summary or an approval.
 - Kalaga writing, guessing, or defaulting a summary or a direction.
 - Requiring the previous session to leave a summary behind.
-- Detecting a direction change mechanically in Kalaga. The agent and the user
-  decide; a heuristic here would be a guess about intent.
-- Prompting on a non-TTY stdin (scripts, CI, pipes proceed silently).
+- Detecting a direction change mechanically in Kalaga — the agent and the user
+  decide.
 
 ---
 
@@ -75,18 +63,15 @@ a summary.
 
 | ID | Requirement |
 |----|-------------|
-| S1 | At a handoff seam (picker tier, post-exit clean handoff, `kala start`, `kala run`, `kala switch`) Kalaga shows the recorded next step and asks before launching. The question names who recorded it. |
-| S2 | The answer space is **more than Yes/No**: Enter/`y` approves as recorded; any other text is an alternate direction; `q`/`e`/`n`/`no`/`exit` stays. A blank answer never means "no". |
-| S3 | A typed alternate direction is recorded verbatim as `next_step` (sanitized, capped at 300) and reaches the taker through the inject. The previous direction is superseded, not appended to. |
-| S4 | **Never a gate.** Off-TTY the question is skipped entirely — nothing is read, nothing is refused. A summary-less or thin state hands off and launches exactly as before; a test asserts this. |
-| S5 | Nothing worth approving is not asked about: a blank or placeholder `next_step` ("read the repo, then ask the user what to do") skips the question. |
-| S6 | `HandoffState` carries `summary: string`, optional. It round-trips through `saveState`/`loadState` as a real key; blank stays blank, never a placeholder. |
-| S7 | The state file header states the contract in two comment lines (record `summary` + `next_step`; pause for approval before changing direction). The text is one constant (`DIRECTION_PAUSE_ORDER`), reused by the standing orders and the nudge. |
-| S8 | `STANDING_ORDERS` asks for `summary` and names the pause — one source, not a paraphrase. |
-| S9 | The handoff inject prints `Summary (what <from> did): …` when present and **nothing** when blank/whitespace-only. Sanitized like every other field (`FIELD_MAX.summary` = 400). |
-| S10 | The stale-state nudge asks for `summary` and repeats the pause, staying under the K8 250-char cap. |
-| S11 | Live-ask can author the summary: prompt asks for the key, parser extracts it, `sanitizeLiveAskPatch` caps at 400 with an ellipsis rather than dropping it. |
-| S12 | `kala status` prints the summary line when present, nothing when absent. |
+| S1 | `STATE_CONTRACT` is one sentence covering all four acts: summarize, show `next_step`, ask for approval **or** an override, and pause if the direction changes mid-task. The override is free text ("type their own next step"), not Yes/No. |
+| S2 | The sentence is written into the header of every `.kala/state.yaml` Kalaga writes, as a `#` comment — so a CLI that opens only the file, with no Kalaga inject, sees it. |
+| S3 | `STANDING_ORDERS` carries the **same constant**, not a paraphrase. The file and the inject cannot disagree. |
+| S4 | **Kalaga renders no approval prompt.** No code path prints a question or reads stdin to collect an answer before launching. Asserted by a source scan and a CLI run. |
+| S5 | `HandoffState` carries `summary: string`, optional. It round-trips through `saveState`/`loadState` as a real key; blank stays blank, never a placeholder. |
+| S6 | The inject prints `Summary (what <from> did): …` when present and **nothing** when blank/whitespace-only. Sanitized like every other field (`FIELD_MAX.summary` = 400). |
+| S7 | The stale-state nudge asks for `summary` and repeats the pause, staying under the K8 250-char cap. |
+| S8 | Live-ask can author the summary: prompt asks for the key, parser extracts it, `sanitizeLiveAskPatch` caps at 400 with an ellipsis rather than dropping it. |
+| S9 | `kala status` prints the summary line when present, nothing when absent. |
 
 ---
 
@@ -94,34 +79,31 @@ a summary.
 
 | File | Scope |
 |------|-------|
-| `src/steer.ts` | the question: `interpretSteer`, `steerLines`, `askSteer`, `hasSteerableStep` |
-| `src/index.ts` | `steerHandoff` wired into all five handoff seams |
-| `src/util/ttyask.ts` | `readLine` — free text, cooked mode (the single-key reader cannot collect a sentence) |
-| `src/state/state.ts` | `summary` field, `DIRECTION_PAUSE_ORDER`, file-header contract |
+| `src/state/state.ts` | `STATE_CONTRACT`, `summary` field, file header |
 | `src/prompt.ts` | standing orders, inject summary line, `summaryHint` |
-| `src/hook.ts` | nudge text (S10) |
+| `src/hook.ts` | nudge text (S7) |
 | `src/liveask.ts` | summary in prompt, parser, sanitizer |
-| `tests/run.ts` | S1–S12 |
-| `AGENTS.md`, `README.md`, `CHANGELOG.md` | S7/S8 wording |
+| `src/index.ts` | status line, `--help` wording |
+| `tests/run.ts` | S1–S9 |
+| `AGENTS.md`, `README.md`, `CHANGELOG.md`, `docs/specs/INDEX.md` | wording |
 
-**Pass:** S1–S12 met, `npm test` green, and — verified live under a pty — Enter
-launches as recorded, typed text launches with the alternate direction recorded,
-`q` launches nothing and leaves the state untouched.
+**Pass:** S1–S9 met, `npm test` green, and a handoff with no summary behaves
+exactly as it did before this spec.
 
-**Not a pass:** a refusal for a missing summary or a missing answer — that turns
-an approval question into a gate and breaks every non-interactive handoff. Also
-not a pass: Kalaga filling in a direction or summary the user never gave.
+**Not a pass:** a Kalaga-drawn prompt at the seam — however readable — because it
+answers the question in the wrong surface and steals the terminal from the child.
+Also not a pass: Kalaga filling in a direction or summary the user never gave.
 
 ---
 
 ## 5. Open decisions
 
-- **Should the question be skippable per-invocation?** A `--no-steer` flag (or
-  `KALA_NO_STEER=1`) would let a script opt out explicitly rather than relying on
-  the TTY check. Deferred — the TTY rule covers scripts today.
+- **Which agents actually honour the order?** The inject asks; whether Claude,
+  Grok, Codex, Cursor, agy, and pi each pause and ask as instructed is vendor
+  behaviour, not enforceable here. Worth a CERT pass before claiming it works on
+  all six.
 - **Should the pause be per-agent configurable?** Today it is a standing order
-  only; a `pause_on_direction_change` key would let a repo opt out. Deferred
-  until someone wants the opt-out.
-- **Provenance of a steered direction.** The alternate replaces `next_step` and
-  the inject does not say who wrote it. Adding a marker is cheap; deferred until
-  a taker actually misreads it.
+  only; a `pause_on_direction_change` key would let a repo opt out. Deferred.
+- **Provenance of a steered direction.** When the user gives an alternate path,
+  the agent records it in `next_step`; nothing marks who wrote it. Deferred until
+  a taker misreads it.

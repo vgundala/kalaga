@@ -30,7 +30,7 @@ Certification records (pass / waive evidence) live under
 | OPS-006 | [v1](OPS-006-cli-surface-prune.v1.md) | CLI surface prune (extractor-only public surface) | `done` (`CERT-013`) |
 | FEAT-011 | [v1](FEAT-011-pi-adapter.v1.md) | Pi coding agent adapter | `implemented` |
 | FEAT-012 | [v1](FEAT-012-usage-ledger.v1.md) | Measured usage ledger (no invented ceiling) | `implemented` |
-| FEAT-014 | [v1](FEAT-014-handoff-approval.v1.md) | Handoff approval question + direction-change pause | `implemented` |
+| FEAT-014 | [v1](FEAT-014-handoff-approval.v1.md) | Taker asks for approval or an override before starting | `implemented` |
 
 Certify evidence: [`history/README.md`](history/README.md).
 

@@ -32,8 +32,7 @@ import { scanChunk, classifyExit } from './trap.ts';
 import { hasTrustGrant, promptTrustGrant, trustStatus, revokeTrust } from './trust.ts';
 import { handoffInject, nextStepHint, summaryHint, injectRichPrompt, STANDING_ORDERS, externalStateInjectLine, sanitizeHandoffField } from './prompt.ts';
 import { liveAskAndMerge, shouldSkipLiveAsk } from './liveask.ts';
-import { readLine, readSingleKeyOrLine } from './util/ttyask.ts';
-import { askSteer, hasSteerableStep } from './steer.ts';
+import { readSingleKeyOrLine } from './util/ttyask.ts';
 import { parseCliArgs } from './util/cliargs.ts';
 
 let repoDir = process.cwd();
@@ -179,24 +178,6 @@ async function resolveTrust(agent: AgentConfig): Promise<boolean> {
   return promptTrustGrant(repoDir);
 }
 
-/** FEAT-014: the handoff approval question. Shows the recorded next step and
- *  offers an alternate direction. Never a gate: off-TTY it is skipped and the
- *  taker launches as recorded; only an explicit `q`/`n` stays put. A typed
- *  alternate becomes `next_step` — the user's words, recorded by kalaga. */
-async function steerHandoff(state: HandoffState): Promise<HandoffState | null> {
-  if (!hasSteerableStep(state.next_step)) return state;
-  const res = await askSteer({
-    nextStep: state.next_step,
-    owner: state.owner,
-    isTTY: !!process.stdin.isTTY,
-    ask: () => readLine(),
-    write: (s) => process.stderr.write(s),
-  });
-  if (res.stay) return null;
-  if (res.alternate) return mergeState(repoDir, { next_step: res.alternate }, 'tailer');
-  return state;
-}
-
 async function offerHandoff(deadKey: string | null): Promise<LaunchResult | null> {
   await refreshState(deadKey);
   // A limit exit means that agent is exhausted. Do not live-ask it.
@@ -222,10 +203,8 @@ async function offerHandoff(deadKey: string | null): Promise<LaunchResult | null
     console.error('kalaga: handoff state looks thin — taker may drift. Tell the current CLI to update .kala/state.yaml, or rely on live-ask/hooks.');
   }
   const fromOwner = shownOwner(state.owner ?? deadKey);
-  const steered = await steerHandoff(state);
-  if (!steered) { console.error('kalaga: staying put — nothing launched.'); return null; }
   console.error(`kalaga: writing handoff state…`);
-  const st = mergeState(repoDir, { owner: next.key, ...activeStatusPatch(steered) }, 'tailer');
+  const st = mergeState(repoDir, { owner: next.key, ...activeStatusPatch(state) }, 'tailer');
   const trust = await resolveTrust(next);
   console.error(`kalaga → launching ${next.key} now`);
   const exitCode = await runAgent(next, repoDir, handoffInject(st, injectRichPrompt(), fromOwner, externalStateFiles(repoDir)), trust);
@@ -308,10 +287,8 @@ async function afterExit(agentKey: string, exitCode: number, hop = 0): Promise<v
     console.error('kalaga: handoff state looks thin — taker may drift. Tell the current CLI to update .kala/state.yaml, or rely on live-ask/hooks.');
   }
   const fromOwner = shownOwner(st.owner);
-  const steered = await steerHandoff(st);
-  if (!steered) { console.error('kalaga: staying put — nothing launched.'); return; }
   console.error(`kalaga: writing handoff state…`);
-  const st2 = mergeState(repoDir, { owner: next.key, ...activeStatusPatch(steered) });
+  const st2 = mergeState(repoDir, { owner: next.key, ...activeStatusPatch(st) });
   console.error(`  ${nextStepHint(st2)}`);
   const trust = await resolveTrust(next);
   console.error(`kalaga → launching ${next.key} now`);
@@ -345,9 +322,7 @@ async function doStart(): Promise<void> {
     branch: currentBranch(repoDir),
     notes: pre.notes || gitSummary(repoDir),
   };
-  const steered = await steerHandoff(pre);
-  if (!steered) { console.error('kalaga: staying put — nothing launched.'); return; }
-  const st = mergeState(repoDir, { owner: next.key, ...extra, ...(steered.next_step !== pre.next_step ? { next_step: steered.next_step } : {}) });
+  const st = mergeState(repoDir, { owner: next.key, ...extra });
   const fresh = st.goal.startsWith('not captured');
   const trust = await resolveTrust(next);
   console.error(`kalaga → launching ${next.key} now`);
@@ -370,9 +345,7 @@ async function doRun(agentKey: string): Promise<void> {
   const existed = loadState(repoDir);
   const pre = await refreshState(null);
   const fromOwner = shownOwner(existed?.owner);
-  const steered = await steerHandoff(pre);
-  if (!steered) { console.error('kalaga: staying put — nothing launched.'); return; }
-  const owned = mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(pre), ...(steered.next_step !== pre.next_step ? { next_step: steered.next_step } : {}) });
+  const owned = mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(pre) });
   const cold = owned.goal.startsWith('not captured');
   const external = externalStateFiles(repoDir);
   if (cold) console.error(`kalaga: ${STANDING_ORDERS}`);
@@ -447,9 +420,7 @@ async function doSwitch(agentKey: string): Promise<void> {
     return;
   }
   const fromOwner = shownOwner(pre.owner);
-  const steered = await steerHandoff(after);
-  if (!steered) { console.error('kalaga: staying put — nothing launched.'); return; }
-  const owned = mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(after), ...(steered.next_step !== after.next_step ? { next_step: steered.next_step } : {}) });
+  const owned = mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(after) });
   const trust = await resolveTrust(agent);
   const exitCode = await runAgent(agent, repoDir, handoffInject(owned, injectRichPrompt(), fromOwner, externalStateFiles(repoDir)), trust);
   await afterExit(agent.key, exitCode, 1);
@@ -578,11 +549,9 @@ function printHelp(): void {
   information, not a budget. Session ids come from ~/.gemini/antigravity-cli
   when present (resume / live-ask). PI_BIN / KALA_PI_BIN override the pi path.
 
-  At a handoff Kalaga shows the recorded next step and asks before launching:
-  Enter approves, typed text is an alternate direction (it becomes next_step),
-  q stays. Off a TTY the question is skipped and the taker launches as recorded.
-  Agents are told the same rule: record summary + next_step on the way out, and
-  pause for your approval before changing direction.
+  .kala/state.yaml carries one contract line: summarize what you did, show
+  next_step, and ask the user to approve it or override it with their own next
+  step. The agent asks you, in its own UI — kalaga renders no prompt.
 
   When cursor-agent and grok are the same executable, Kalaga keeps one grok
   pool. kala run cursor launches grok. A different cursor-agent binary stays

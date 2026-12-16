@@ -3209,16 +3209,16 @@ await test('FEAT-014: the contract rides in the state file header', () => {
   state.saveState(r, s);
   const raw = fs.readFileSync(path.join(r, '.kala', 'state.yaml'), 'utf8');
   assert.ok(/^# Contract: /m.test(raw), 'header states what the reader owes');
-  assert.ok(/pause and get the user's approval/.test(raw), 'header carries the direction-change pause');
+  assert.ok(raw.includes(state.STATE_CONTRACT), 'the header IS the contract sentence');
+  assert.ok(/^# Contract: /m.test(raw), 'and it is a header comment, so a CLI reading only the file sees it');
   // A CLI that opens only this file, with no kalaga inject, still sees the order.
-  assert.ok(raw.includes(state.DIRECTION_PAUSE_ORDER));
+  assert.ok(raw.includes(state.STATE_CONTRACT));
 });
 
 await test('FEAT-014: standing orders ask for a summary and name the pause', async () => {
   const p = await import(srcUrl('prompt.ts'));
   assert.ok(/summary/.test(p.STANDING_ORDERS), 'standing orders ask for summary');
   assert.ok(/pause/.test(p.STANDING_ORDERS) && /approval/.test(p.STANDING_ORDERS), 'standing orders name the pause');
-  assert.ok(p.STANDING_ORDERS.includes(state.DIRECTION_PAUSE_ORDER), 'one source of truth for the pause');
 });
 
 await test('FEAT-014: inject shows the summary when present, omits it when blank', () => {
@@ -3262,57 +3262,27 @@ await test('FEAT-014: the stale-state nudge asks for a summary and stays under t
   assert.ok(text.length < 250, `nudge stays small (${text.length})`);
 });
 
-await test('FEAT-014: the approval question accepts more than Yes/No', async () => {
-  const s = await import(srcUrl('steer.ts'));
-  // Enter / y approve as recorded — no alternate direction invented.
-  assert.deepStrictEqual(s.interpretSteer(''), { stay: false, alternate: null });
-  assert.deepStrictEqual(s.interpretSteer('  y  '), { stay: false, alternate: null });
-  // Anything else is a direction, not a decline.
-  assert.deepStrictEqual(s.interpretSteer('ship the docs instead'),
-    { stay: false, alternate: 'ship the docs instead' });
-  assert.deepStrictEqual(s.interpretSteer('1'), { stay: false, alternate: '1' });
-  // An explicit decline is the only way to stay.
-  for (const q of ['q', 'n', 'no', 'exit']) assert.strictEqual(s.interpretSteer(q).stay, true, `${q} stays`);
-  // Sanitized and capped like every other untrusted field.
-  const long = s.interpretSteer('a'.repeat(900));
-  assert.ok((long.alternate ?? '').length <= 301, 'alternate direction is capped');
-  assert.ok(!s.interpretSteer('red\x1b[31m').alternate!.includes('\x1b'), 'alternate is sanitized');
+await test('FEAT-014: one sentence in the state file tells the agent to ask', async () => {
+  const p = await import(srcUrl('prompt.ts'));
+  const c = state.STATE_CONTRACT;
+  assert.ok(/Summarize what you did/.test(c), 'summarize');
+  assert.ok(/show next_step to the user/.test(c), 'show the next step');
+  assert.ok(/approval or an override/.test(c), 'approval or override');
+  assert.ok(/type their own next step/.test(c), 'the override is free text, not Yes/No');
+  assert.ok(/pause and ask before acting/.test(c), 'mid-task direction change');
+  // One sentence, reused — the file and the inject cannot disagree.
+  assert.ok(p.STANDING_ORDERS.includes(c), 'the standing orders carry the same sentence');
+  assert.ok(handoffInject({ ...state.blankState(ROOT, 'main'), next_step: 'wire the picker' }, false, 'grok')
+    .includes(c), 'the inject carries the same sentence');
 });
 
-await test('FEAT-014: the question shows what is being approved', async () => {
-  const s = await import(srcUrl('steer.ts'));
-  const lines = s.steerLines('wire the picker', 'grok');
-  assert.ok(lines.join('\n').includes('wire the picker'), 'shows the recorded next step');
-  assert.ok(lines.join('\n').includes('recorded by grok'), 'names who recorded it');
-  assert.ok(/Enter = yes/.test(lines.join('\n')), 'the answer space is wider than Yes/No');
-});
-
-await test('FEAT-014: off-TTY the question is skipped and the taker proceeds', async () => {
-  const s = await import(srcUrl('steer.ts'));
-  let asked = false;
-  const res = await s.askSteer({ nextStep: 'wire the picker', owner: 'grok', isTTY: false, ask: async () => { asked = true; return 'q'; } });
-  assert.deepStrictEqual(res, { stay: false, alternate: null }, 'a script cannot be blocked by a question');
-  assert.strictEqual(asked, false, 'nothing is read from a non-TTY stdin');
-});
-
-await test('FEAT-014: a typed alternate direction is recorded, not invented', async () => {
-  const s = await import(srcUrl('steer.ts'));
-  const out: string[] = [];
-  const res = await s.askSteer({
-    nextStep: 'wire the picker', owner: 'grok', isTTY: true,
-    ask: async () => 'land the release notes first',
-    write: (x) => out.push(x),
-  });
-  assert.deepStrictEqual(res, { stay: false, alternate: 'land the release notes first' }, "the user's words, verbatim");
-  assert.ok(out.join('').includes('wire the picker'), 'the question was shown before answering');
-});
-
-await test('FEAT-014: nothing worth approving is not asked about', async () => {
-  const s = await import(srcUrl('steer.ts'));
-  assert.strictEqual(s.hasSteerableStep(''), false);
-  assert.strictEqual(s.hasSteerableStep('   '), false);
-  assert.strictEqual(s.hasSteerableStep('read the repo, then ask the user what to do'), false, 'the placeholder is not a direction');
-  assert.strictEqual(s.hasSteerableStep('publish 0.9.4'), true);
+await test('FEAT-014: kalaga renders no approval prompt of its own', () => {
+  // The taker has a real UI; a half-drawn question on kalaga's stderr is
+  // neither readable nor answerable. Nothing in src may print one.
+  const src = fs.readFileSync(path.join(REPO, 'src', 'index.ts'), 'utf8');
+  assert.ok(!/approve the next step/.test(src), 'no kalaga-side approval prompt');
+  assert.ok(!/proceed\?\s*\[Enter/.test(src), 'no kalaga-side proceed prompt');
+  assert.ok(!fs.readdirSync(path.join(REPO, 'src')).some((f) => /steer|gate/.test(f)), 'no steer/gate module');
 });
 
 await test('FEAT-014: a state with no summary does not block a handoff (the question is not a gate)', () => {
@@ -3334,6 +3304,7 @@ await test('FEAT-014: a state with no summary does not block a handoff (the ques
   const res = runKala(['switch', 'grok'], repo, { PATH: `${binDir}:${process.env.PATH ?? ''}` });
   assert.strictEqual(res.status ?? 1, 0, `switch must not be blocked by a missing summary: ${res.stderr}`);
   assert.ok(!/refus|not switched|not approved/i.test(res.stderr), `no gate language: ${res.stderr}`);
+  assert.ok(!/approve the next step|proceed\? \[Enter/.test(res.stderr), `kalaga asked nothing: ${res.stderr}`);
   assert.strictEqual(state.loadState(repo)?.owner, 'grok', 'owner still moves');
   assert.ok(fs.existsSync(ownerMarker), 'the taker still launched');
 });
