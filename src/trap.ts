@@ -58,7 +58,14 @@ export function scanChunk(chunk: string, agent: AgentConfig, exitCode: number | 
     if (ECHOED_KALAGA_LINE.test(line) || PRIOR_LIMIT_NOTE.test(line)) continue;
     const m = matchLimit(line, agent);
     if (!m) continue;
-    if (exitCode === 0) {
+    // A null exit code means this is a store-tail evidence scan (post-exit or
+    // recover), not a live failure — the transcript is text the agent produced
+    // or merely read, so apply the same false-positive filters as a clean exit.
+    // Without this, a recovered 429, a compaction/retry notice, or error text
+    // quoted from a log file fabricates a limit hit and writes one into
+    // .kala/state.yaml. Explicit vendor limits and error-anchored lines still
+    // pass, and the live-failure path (src/index.ts) always passes the real code.
+    if (exitCode === 0 || exitCode === null) {
       if (MARKDOWN_OR_CODE_LINE.test(line) || INLINE_CODE_TRIGGER.test(line)) continue;
       if (!SECOND_PERSON_OR_ERR.test(line) && (line.length > 600 || EXPLANATORY_PROSE_CUE.test(line)) && !EXPLICIT_VENDOR_LIMIT.test(line)) continue;
       if (!EXPLICIT_VENDOR_LIMIT.test(line) && !CLEAN_EXIT_ERROR_ANCHORED.test(line)) continue;

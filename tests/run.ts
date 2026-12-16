@@ -178,6 +178,25 @@ await test('no tail + zero → clean', () => assert.strictEqual(classifyExit({ h
 await test('tail, no hit, non-zero → clean (crash ≠ limit)', () => assert.strictEqual(classifyExit({ hit: null, exitCode: 1, hasTail: true }), 'clean'));
 await test('scanChunk: empty → null', () => assert.strictEqual(scanChunk('', cfg.AGENTS.claude, null), null));
 await test('scanChunk: signature → hit', () => assert.ok(scanChunk('you have hit your usage limit', cfg.AGENTS.claude, null)?.matched));
+await test('scanChunk: null exit code is a tail scan → filters apply (no fabricated limit hit)', () => {
+  // recovered provider retry, compaction notice, and error text merely read
+  for (const line of [
+    'Hugging Face rate limit reached; retry in 5s',
+    'exceeded request buffer limit while retrying upstream',
+    'Compacting context',
+    '- 429 too many requests (see logs/api.log)',
+  ]) {
+    assert.strictEqual(scanChunk(line, cfg.AGENTS.claude, null), null, `false positive on tail scan: ${line}`);
+  }
+});
+await test('scanChunk: null exit code still catches explicit limits and anchored errors', () => {
+  assert.ok(scanChunk('You have hit your usage limit for this session', cfg.AGENTS.claude, null)?.matched);
+  assert.ok(scanChunk('Error: 429 too many requests', cfg.AGENTS.claude, null)?.matched);
+  assert.ok(scanChunk('rate limit reached', cfg.AGENTS.claude, null)?.matched);
+});
+await test('scanChunk: a definite non-zero exit still scans unfiltered', () => {
+  assert.ok(scanChunk('Compacting context after rate limit reached upstream', cfg.AGENTS.claude, 1)?.matched);
+});
 
 section('claude project-dir helper (C1–C3)');
 await test('claudeProjectDir escapes non-alnum → dash', () => {
@@ -1256,6 +1275,15 @@ await test('K4/K7: exact vendor output schemas & re-entry/termination guards', (
   const aStop = hook.formatVendorOutput('agy', 'Stop', { shouldNudge: true, editsSinceCheckpoint: 1 });
   assert.strictEqual(aStop.decision, 'continue');
   assert.ok(typeof aStop.reason === 'string');
+
+  // Kalaga state is opt-in: a repo Kalaga never touched must stay silent even
+  // with hooks installed, so an outside CLI is not bothered by it.
+  const untouched = path.join(ROOT, 'kala-unused');
+  fs.mkdirSync(untouched, { recursive: true });
+  assert.strictEqual(hook.evaluateHook({ agent: 'claude', event: 'Stop', repoDir: untouched, payload: {} }).shouldNudge, false);
+  assert.strictEqual(hook.evaluateHook({ agent: 'claude', event: 'PostToolUse', repoDir: untouched, payload: { tool_input: { file_path: 'src/a.ts' } } }).shouldNudge, false);
+  fs.mkdirSync(path.join(untouched, '.kala'), { recursive: true }); // dir but no state.yaml
+  assert.strictEqual(hook.evaluateHook({ agent: 'claude', event: 'Stop', repoDir: untouched, payload: {} }).shouldNudge, false);
 
   // Re-entry and termination guards
   const r = path.join(ROOT, 'k4-k7-guards');
