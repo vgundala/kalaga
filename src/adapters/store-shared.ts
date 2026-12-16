@@ -2,6 +2,10 @@ import fs from 'node:fs';
 
 export const TAIL_BYTES = 64 * 1024;
 
+/** SEC-001 R1: never an unbounded readFileSync on a huge session log. Lives
+ *  here (not config.ts) so adapters can read it without an import cycle. */
+export const USAGE_MAX_BYTES = 8 * 1024 * 1024;
+
 /** Read up to `maxBytes` from the end of `p`. When truncated, drop any partial leading line. */
 export function tailFile(p: string, maxBytes = TAIL_BYTES): string {
   try {

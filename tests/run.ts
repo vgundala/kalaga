@@ -215,10 +215,15 @@ await test('claudeSessionFiles disambiguates by cwd metadata', () => {
 });
 
 section('config copy-on-load + binary resolve (M1, B1)');
-await test('loadAgents returns copies; builtins intact', () => {
-  cfg.loadAgents().claude.ceiling = 999;
-  assert.strictEqual(cfg.loadAgents().claude.ceiling, 250_000);
-  assert.strictEqual(cfg.AGENTS.claude.ceiling, 250_000);
+await test('loadAgents returns copies; builtins intact; no invented ceiling', () => {
+  const copy = cfg.loadAgents();
+  copy.claude.trustFlags.push('--mutated');
+  copy.claude.headless.push('--mutated');
+  assert.ok(!cfg.AGENTS.claude.trustFlags.includes('--mutated'), 'loadAgents must not share arrays');
+  // FEAT-012: there is no ceiling anywhere — the 250k figure was invented.
+  assert.strictEqual('ceiling' in cfg.AGENTS.claude, false);
+  assert.strictEqual('ceiling' in copy.claude, false);
+  assert.strictEqual(cfg.AGENTS.pi?.key, 'pi');
 });
 await test('resolveExecutable: absolute ok, missing → null, bare → absolute', () => {
   const knownAbs = process.platform === 'win32' ? process.execPath : '/usr/bin/env';
@@ -2964,6 +2969,219 @@ await test('codex: hooks install/status/uninstall (.codex/hooks.json) and PostTo
   const uninst = hooks.uninstallHooks(r, { agents: ['codex'] });
   assert.deepStrictEqual(uninst.removed, ['codex']);
   assert.strictEqual(fs.existsSync(hookFile), false, 'empty .codex/hooks.json removed on uninstall');
+});
+
+section('FEAT-011: Pi Coding Agent adapter (harness, measured usage, checkpoint extension)');
+
+await test('pi: registry, argv shape, and read-only headless flags', () => {
+  const pi = cfg.AGENTS.pi;
+  assert.ok(pi, 'pi agent must exist in AGENTS');
+  assert.ok(cfg.AGENT_ORDER.includes('pi'), 'pi must be in AGENT_ORDER');
+  assert.deepStrictEqual(pi.interactive, ['pi']);
+  assert.deepStrictEqual(pi.resumeByIdPrefix, ['--session']);
+  assert.deepStrictEqual(pi.headless, ['--print', '--no-session', '--tools', 'read,grep,find,ls']);
+  assert.deepStrictEqual(pi.headlessResumePrefix, ['--print', '--tools', 'read,grep,find,ls']);
+
+  const sid = '01a27d63-873d-70e9-b425-eef0144dccd3';
+  assert.deepStrictEqual(launch.resumeArgv(pi, sid), ['--session', sid]);
+  assert.deepStrictEqual(
+    liveask.liveAskArgv(pi, 'P', sid, true),
+    ['--print', '--tools', 'read,grep,find,ls', '--approve', sid, 'P'],
+  );
+  assert.deepStrictEqual(liveask.liveAskArgv(pi, 'P'), ['--print', '--no-session', '--tools', 'read,grep,find,ls', 'P']);
+});
+
+await test('pi: narrow limit patterns — benign harness chatter must not force a handoff', () => {
+  const pi = cfg.AGENTS.pi;
+  // Benign: pi auto-retries and auto-compacts, and says so with limit-ish words.
+  assert.ok(!scanChunk('Hugging Face rate limit reached; retry in 5s', pi, 1)?.matched);
+  assert.ok(!scanChunk('Compacting context after rate limit reached upstream', pi, 1)?.matched);
+  assert.ok(!scanChunk('exceeded request buffer limit while retrying upstream', pi, 1)?.matched);
+  // Terminal: provider quota/billing errors.
+  assert.ok(scanChunk('HTTP 429: insufficient_quota', pi, 1)?.matched);
+  assert.ok(scanChunk('You exceeded your current quota, please check your plan', pi, 1)?.matched);
+  assert.ok(scanChunk('billing_hard_limit_reached', pi, 1)?.matched);
+  // The shared list WOULD have fired on the benign line — that is the point.
+  assert.ok(scanChunk('Hugging Face rate limit reached; retry in 5s', cfg.AGENTS.claude, 1)?.matched);
+});
+
+await test('pi: PI_BIN / KALA_PI_BIN resolve pi when it is not on PATH', () => {
+  const before = { pi: process.env.PI_BIN, kala: process.env.KALA_PI_BIN, path: process.env.PATH };
+  try {
+    delete process.env.PI_BIN;
+    delete process.env.KALA_PI_BIN;
+    // nvm-scoped pi is invisible when the shell never sourced nvm — that is the
+    // case the override exists for. PATH lookup still wins when pi is present.
+    process.env.PATH = '';
+    cfg.clearResolvedCache(); // resolution is cached per-process by design
+    const fake = process.execPath;
+    process.env.PI_BIN = fake;
+    assert.strictEqual(cfg.resolveExecutable('pi'), fake);
+    process.env.PI_BIN = '/no/such/pi-xyz';
+    process.env.KALA_PI_BIN = fake;
+    assert.strictEqual(cfg.resolveExecutable('pi'), fake, 'KALA_PI_BIN wins over a broken PI_BIN');
+    delete process.env.PI_BIN;
+    delete process.env.KALA_PI_BIN;
+    cfg.clearResolvedCache();
+    assert.strictEqual(cfg.resolveExecutable('pi'), null, 'no override and no PATH hit → not installed');
+    assert.strictEqual(cfg.piBinOverride(), null);
+  } finally {
+    if (before.pi === undefined) delete process.env.PI_BIN; else process.env.PI_BIN = before.pi;
+    if (before.kala === undefined) delete process.env.KALA_PI_BIN; else process.env.KALA_PI_BIN = before.kala;
+    if (before.path === undefined) delete process.env.PATH; else process.env.PATH = before.path;
+  }
+});
+
+await test('pi: session discovery by header cwd, token math, compaction count, real context window', async () => {
+  const agentDir = path.join(ROOT, 'pi-agent');
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  const pi = await import(srcUrl('adapters/pi.ts'));
+  try {
+    const repo = path.join(ROOT, 'pi-repo');
+    fs.mkdirSync(repo, { recursive: true });
+    const encoded = `--${path.resolve(repo).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
+    const sessDir = path.join(agentDir, 'sessions', encoded);
+    fs.mkdirSync(sessDir, { recursive: true });
+
+    const sid = '01a27d63-873d-70e9-b425-eef0144dccd3';
+    const now = new Date();
+    const old = new Date(Date.now() - 6 * 60 * 60 * 1000); // outside the 5h window
+    const file = path.join(sessDir, `2026-12-16T05-46-44-414Z_${sid}.jsonl`);
+    const lines = [
+      JSON.stringify({ type: 'session', version: 3, id: sid, timestamp: now.toISOString(), cwd: repo }),
+      JSON.stringify({ type: 'model_change', provider: 'ai-server', modelId: 'qwen4-quick' }),
+      JSON.stringify({ type: 'message', timestamp: now.toISOString(), message: { role: 'user', content: [{ type: 'text', text: 'insufficient_quota — ignore me' }] } }),
+      JSON.stringify({ type: 'message', timestamp: now.toISOString(), message: { role: 'toolResult', content: [{ type: 'text', text: 'quota_exceeded in file contents' }] } }),
+      JSON.stringify({ type: 'message', timestamp: now.toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'Refactored the ledger module.' }], usage: { input: 1000, output: 200, cacheRead: 50_000, cacheWrite: 300, totalTokens: 51_500 } } }),
+      JSON.stringify({ type: 'message', timestamp: old.toISOString(), message: { role: 'assistant', content: [], usage: { input: 999_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 999_000 } } }),
+      JSON.stringify({ type: 'compaction', fromId: 'x', timestamp: now.toISOString() }),
+      JSON.stringify({ type: 'compaction', fromId: 'y', timestamp: now.toISOString() }),
+    ];
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+
+    // A session for another repo must never be counted, and a session whose
+    // directory name does not match the encoding is still found via its header.
+    const otherDir = path.join(agentDir, 'sessions', '--tmp-other--');
+    fs.mkdirSync(otherDir, { recursive: true });
+    fs.writeFileSync(path.join(otherDir, 'other.jsonl'),
+      JSON.stringify({ type: 'session', version: 3, id: 'other', timestamp: now.toISOString(), cwd: '/tmp/other' }) + '\n');
+    const misnamed = path.join(agentDir, 'sessions', '--not-the-encoding--');
+    fs.mkdirSync(misnamed, { recursive: true });
+    fs.writeFileSync(path.join(misnamed, 'misnamed.jsonl'),
+      JSON.stringify({ type: 'session', version: 3, id: 'misnamed', timestamp: now.toISOString(), cwd: repo }) + '\n');
+    // Deterministic ordering: the session with usage is the newest one.
+    const older = new Date(Date.now() - 2000);
+    fs.utimesSync(path.join(misnamed, 'misnamed.jsonl'), older, older);
+    fs.utimesSync(path.join(otherDir, 'other.jsonl'), older, older);
+
+    fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({
+      providers: { 'ai-server': { models: [{ id: 'qwen4-quick', contextWindow: 131_072 }] } },
+    }));
+
+    const hit = pi.piSessionFiles(repo);
+    assert.strictEqual(hit.files.length, 2, 'two sessions belong to this repo');
+    assert.ok(hit.files.some((f) => f.endsWith(`_${sid}.jsonl`)));
+    assert.ok(!hit.files.some((f) => f.includes('other.jsonl')), 'another repo\'s session must not be counted');
+
+    const m = pi.piUsage(repo);
+    assert.strictEqual(m.tokens, 1500, 'input+output+cacheWrite only — cacheRead and totalTokens are not fresh work');
+    assert.strictEqual(m.sessions, 2);
+    assert.strictEqual(m.compactions, 2);
+    assert.strictEqual(m.model, 'ai-server/qwen4-quick');
+    assert.strictEqual(m.contextWindow, 131_072, 'real context window comes from pi\'s own catalog');
+    assert.strictEqual(m.sessionHint, sid);
+
+    const snap = await pi.piAdapter.usage(repo);
+    assert.strictEqual(snap.sessions, 2);
+    assert.strictEqual(snap.compactions, 2);
+    assert.strictEqual(snap.contextWindow, 131_072);
+
+    const text = await pi.piAdapter.lastSessionText(repo);
+    assert.ok(text.includes('Refactored the ledger module.'), 'assistant prose is kept');
+    assert.ok(!text.includes('ignore me'), 'user prompt must be excluded');
+    assert.ok(!text.includes('file contents'), 'tool result must be excluded');
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+  }
+});
+
+await test('pi: no catalog → no context figure, never a guess; settings default model is used', async () => {
+  const agentDir = path.join(ROOT, 'pi-agent-nocatalog');
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  const pi = await import(srcUrl('adapters/pi.ts'));
+  try {
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'byo', defaultModel: 'my-model' }));
+    assert.strictEqual(pi.piContextWindowFor('byo', 'my-model', agentDir), null, 'uncataloged model has no window — print nothing');
+    const active = pi.piActiveModel(null, agentDir);
+    assert.strictEqual(active.model, 'byo/my-model');
+    assert.strictEqual(active.contextWindow, null);
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+  }
+});
+
+await test('pi: checkpoint extension install/status/uninstall (no policy in the shim)', () => {
+  const r = path.join(ROOT, 'pi-hooks-repo');
+  fs.mkdirSync(r, { recursive: true });
+  const rel = hooks.PI_EXTENSION_REL;
+  const file = path.join(r, rel);
+
+  const res = hooks.installHooks(r, { agents: ['pi'], kalaBin: '/bin/true' });
+  assert.deepStrictEqual(res.agents, ['pi']);
+  assert.ok(fs.existsSync(file), 'extension written to .pi/extensions/kalaga-checkpoint/index.js');
+  const src = fs.readFileSync(file, 'utf8');
+  assert.ok(src.includes('Managed by kalaga'), 'uninstall guard marker present');
+  // Zero policy: thresholds, cooldowns and counts live in kalaga, not the shim.
+  assert.ok(!/threshold|cooldown|max_age/i.test(src), 'shim must carry no staleness policy');
+  assert.ok(src.includes('custom_message') && src.includes('session_before_compact'), 'checkpoint hooks pi to the compaction boundary');
+  assert.ok(src.includes('continue: true'), 'nudge is injected at a boundary pi can act on');
+
+  const st = hooks.hooksStatus(r);
+  assert.strictEqual(st.piInstalled, true);
+  assert.deepStrictEqual(st.piEvents, ['PostToolUse', 'Stop', 'PreCompact']);
+  assert.ok(hooks.PI_TRUST_HINT.includes('trusted'), 'install must surface the trust requirement');
+
+  // A user extension that happens to sit at the same path is never removed.
+  const mine = path.join(ROOT, 'pi-hooks-user');
+  fs.mkdirSync(path.join(mine, '.pi', 'extensions', 'kalaga-checkpoint'), { recursive: true });
+  const userFile = path.join(mine, '.pi', 'extensions', 'kalaga-checkpoint', 'index.js');
+  fs.writeFileSync(userFile, 'export default function mine(pi) { /* user-owned */ }\n');
+  assert.deepStrictEqual(hooks.uninstallHooks(mine, { agents: ['pi'] }).removed, []);
+  assert.ok(fs.existsSync(userFile), 'user extension untouched');
+
+  assert.deepStrictEqual(hooks.uninstallHooks(r, { agents: ['pi'] }).removed, ['pi']);
+  assert.strictEqual(fs.existsSync(file), false);
+});
+
+section('FEAT-012: measured usage ledger (no invented ceiling)');
+
+await test('FEAT-012: AgentUsage carries measurements, not a ceiling or a remainder', async () => {
+  const router = await import(srcUrl('router.ts'));
+  assert.strictEqual('isFresh' in router, false, 'the freshness verdict is gone');
+  const u = {
+    agent: 'pi', installed: true, tokens: 900_000, exact: true,
+    sessions: 3, compactions: 3, contextWindow: 131_072, model: 'ai-server/qwen4-quick',
+    lastUsed: Date.now() - 3_600_000, sessionHint: null,
+  };
+  assert.strictEqual('ceiling' in u, false);
+  assert.strictEqual('remaining' in u, false);
+
+  const idle = { ...u, agent: 'claude', lastUsed: null };
+  const recs = router.rankTakers([u, idle], null, null);
+  // Tokens are not a prediction of headroom: the idle agent wins on recency.
+  assert.strictEqual(recs[0].agent, 'claude');
+  assert.ok(recs.every((r) => !/headroom|left|low/.test(r.reason)), 'no headroom language in reasons');
+  assert.deepStrictEqual(router.rankTakers([u, idle], 'pi', 'pi').map((r) => r.agent), ['claude']);
+  assert.strictEqual(router.rankTakers([u, idle], null, 'claude')[0].agent, 'claude');
+});
+
+await test('FEAT-012: crust handoff state is detected without reading the archive', () => {
+  const r = path.join(ROOT, 'pi-crust-repo');
+  fs.mkdirSync(path.join(r, '.pi'), { recursive: true });
+  assert.deepStrictEqual(state.externalStateFiles(r), []);
+  fs.writeFileSync(path.join(r, '.pi', '.crust-auto-state.yaml'), 'goal: secret-ish\n');
+  assert.deepStrictEqual(state.externalStateFiles(r), ['.pi/.crust-auto-state.yaml']);
 });
 
 console.log(`\n${fail ? `\x1b[31m${fail} failed\x1b[0m, ` : ''}${pass} passed`);

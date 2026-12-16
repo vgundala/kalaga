@@ -1,6 +1,6 @@
 # Kalaga Product Roadmap
 
-**Core Vision:** A **serial, human-in-the-loop multi-CLI relay harness** where different AI coding CLIs (`agy`, `cursor`, `grok`, `claude`, `codex`) act as specialized stations on a single codebase—**Architect → Planner → Developer → QA → Dual-Control Verifier**—while seamlessly pooling subscription capacity when any single vendor hits a limit.
+**Core Vision:** A **serial, human-in-the-loop multi-CLI relay harness** where different AI coding CLIs (`agy`, `cursor`, `grok`, `claude`, `codex`, `pi`) act as specialized stations on a single codebase—**Architect → Planner → Developer → QA → Dual-Control Verifier**—while seamlessly pooling subscription capacity when any single vendor hits a limit.
 
 Kalaga stays true to its architectural invariants ([ARCH-001](docs/specs/ARCH-001-product-architecture.v1.md)):
 - **Serial interactive TTY first** (`stdio: 'inherit'`, one active agent on the working tree at a time, never piping live TUIs)
@@ -34,11 +34,15 @@ Goal: Remove trial friction, achieve 100% cross-platform parity (Linux, macOS, n
 - [ ] **Homebrew Tap (`brew install kalaga`)**: Formula for macOS/Linux developers.
 
 ### 1.2 Expanding to the "Big 5" Subscription Pools (`FEAT-005`)
-Add first-class adapters (launch, resume-by-id, store limit trap, headroom ledger, and lifecycle checkpoint hooks) for the remaining major subscription CLIs:
+Add first-class adapters (launch, resume-by-id, store limit trap, measured usage ledger, and lifecycle checkpoint hooks) for the remaining major subscription CLIs:
 - [x] **Cursor CLI folded into Grok Build** when `cursor-agent` and `grok` resolve to the same executable: one pool, Grok's store and hooks, and `kala run cursor` launches `grok`. A distinct `cursor-agent` binary stays the Cursor adapter.
 - [x] **OpenAI Codex CLI (`codex`)**:
   - Pool: ChatGPT Plus / Pro / Team subscriptions or OpenAI API keys (strong at deep reasoning, code review, and surgical refactors).
   - Capabilities: Interactive launch (`codex`), read-only headless `live-ask` (`codex exec --sandbox read-only`), local session store & fresh-token ledger discovery (`~/.codex/state_*.sqlite` + rollout `.jsonl`), limit signature matching (`codexPlainFromJsonl`), native session resume (`codex resume <id>`), and `.codex/hooks.json` checkpoint hooks.
+- [x] **Pi Coding Agent (`pi`, `FEAT-011`)**:
+  - Pool: none — Pi is a **harness**, not a subscription. One install drives ChatGPT, Copilot, Google AI Ultra, Grok/XAI, and BYO/local providers, so Kalaga measures what it used instead of modelling a quota.
+  - Capabilities: interactive launch (`pi`), resume (`pi --session <id>`), read-only headless live-ask (`pi --print --tools read,grep,find,ls`), session discovery from `~/.pi/agent/sessions/` matched by the header `cwd` (never the encoded directory name), fresh-token ledger, narrow Pi-only limit signatures, and a generated `.pi/extensions/kalaga-checkpoint/index.js` checkpoint extension (no policy in the shim; install prints the project-trust requirement).
+- [x] **Measured usage ledger (`FEAT-012`)**: `kala status` prints tokens · session count · compaction count · `[ctx] <real window>` for the session's active model, plus `[logged]` / `[est.]`. The fixed 250k ceiling, the `remaining` figure, `WARN_THRESHOLD`, `isFresh`, and the `⚠` / `low` markers are gone; ranking no longer carries a headroom term. A context window is display-only information — it never gates or ranks anything.
 - [ ] **Backlog (Future / Enterprise & Community Tiers)**:
   - **Google Gemini CLI (`gemini`)**: Deferred to future backlog because Google deprecated `@google/gemini-cli` for individual Free / Pro / Ultra accounts in favor of Antigravity (`agy`); only relevant for corporate Gemini Code Assist Enterprise licenses or raw `GEMINI_API_KEY` billing.
   - **OpenCode / Aider**: Evaluate adapter support for terminal-native developers mixing BYOK/local models with paid subscriptions.

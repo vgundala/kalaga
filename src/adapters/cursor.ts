@@ -90,7 +90,6 @@ const config: AgentConfig = {
   trustFlags: ['--trust'],
   headless: ['--mode', 'ask', '-p', '--output-format', 'text'],
   resumeByIdPrefix: ['--resume'],
-  ceiling: 250_000,
   limitPatterns: [...LIMIT_PATTERNS],
   store: { kind: 'meta' },
 };

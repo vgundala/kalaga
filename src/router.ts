@@ -1,9 +1,9 @@
 // The "router" — deliberately dumb per the design decision.
-// No context-window logic, no tag affinity. When an agent hits its limit:
-//   rank the FRESH agents by (has quota now) → (least recently used) → (owns the handoff state).
+// No context-window logic, no tag affinity, and (FEAT-012 U5) no headroom term:
+// a limit hit is the trigger and it cannot be forecast from token counts, so
+// ranking is (owns the handoff state) → (least recently used) → (installed).
 // The result is a shortlist with a recommended pick; the user always confirms.
 import type { AgentUsage } from './ledger.ts';
-import { WARN_THRESHOLD } from './config.ts';
 
 export interface Recommendation {
   agent: AgentUsage['agent'];
@@ -11,12 +11,9 @@ export interface Recommendation {
   score: number; // higher = better; only for ordering, not shown as a magic number
 }
 
-export function isFresh(u: AgentUsage): boolean {
-  return u.remaining > WARN_THRESHOLD;
-}
-
 /** Rank agents that can take over (or start with). Uninstalled CLIs are
- *  never listed; the exhausted one is excluded. */
+ *  never listed; the exhausted one is excluded. No agent is demoted for having
+ *  "low headroom" — that number was never the vendor's balance. */
 export function rankTakers(
   ledger: AgentUsage[],
   dead: string | null,
@@ -26,11 +23,6 @@ export function rankTakers(
   for (const u of ledger) {
     if (u.agent === dead) continue;
     if (!u.installed) continue;
-    if (!isFresh(u)) {
-      // not fresh — still listable, heavily demoted
-      recs.push({ agent: u.agent, reason: `low headroom (~${fmt(u.remaining)} left)`, score: -1000 + u.remaining });
-      continue;
-    }
     let score = 0;
     const bits: string[] = [];
     // least recently used wins (never used = most fresh)
@@ -45,10 +37,6 @@ export function rankTakers(
     recs.push({ agent: u.agent, reason: bits.join(', '), score });
   }
   return recs.sort((a, b) => b.score - a.score);
-}
-
-function fmt(n: number): string {
-  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 }
 
 function ago(ms: number): string {

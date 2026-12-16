@@ -3,7 +3,7 @@
 //
 // Commands:
 //   kala                      pick an installed agent and start
-//   kala status               per-agent headroom + handoff state summary
+//   kala status               measured per-agent usage + handoff state summary
 //   kala run <agent>          launch the agent (full TTY); on exit, classify
 //                             and maybe hand off
 //   kala recover              back at the shell after a limit hit
@@ -24,7 +24,7 @@ import { readLedger } from './ledger.ts';
 import { loadState, mergeState, blankState, saveState, captureSession, isThinState, externalStateFiles, externalStateNotice, mergeExternalState } from './state/state.ts';
 import type { HandoffState } from './state/state.ts';
 import { currentBranch, modifiedFiles, gitSummary, resolveRepoDir, ensureGitignored } from './state/git.ts';
-import { rankTakers, isFresh } from './router.ts';
+import { rankTakers } from './router.ts';
 import { pick } from './picker.ts';
 import { runAgent, lastSessionText, normalizeSessionId, resumeAgent, sessionFresh } from './launch.ts';
 import { sessionHintFor } from './ledger.ts';
@@ -76,14 +76,22 @@ async function printStatus(): Promise<void> {
   for (const u of ledger) {
     const owner = state?.owner && rosterKey(state.owner) === u.agent ? ' · owns handoff' : '';
     if (!u.installed) {
-      console.log(`  ${u.agent.padEnd(8)} not installed — no CLI on PATH${owner}`);
+      const hint = u.agent === 'pi' ? ' (set PI_BIN or KALA_PI_BIN to its absolute path)' : '';
+      console.log(`  ${u.agent.padEnd(8)} not installed — no CLI on PATH${hint}${owner}`);
       continue;
     }
     installedCount += 1;
-    const warn = u.remaining <= 15000 && u.tokens > 0 ? ' ⚠' : '';
+    // FEAT-012 U4: measured tokens, session count, compaction count, and the
+    // real context window of the model actually running. No ceiling, no
+    // "left", no freshness verdict — a limit hit is the trigger, and it is not
+    // predictable from token counts.
     const acc = u.exact ? 'logged' : 'est.';
-    const fresh = isFresh(u) ? 'ok' : (u.tokens === 0 ? '?' : 'low');
-    console.log(`  ${u.agent.padEnd(8)} ${fmt(u.tokens).padStart(8)}/${fmt(u.ceiling)}  ${fmt(u.remaining).padStart(7)} left  [${acc}] ${fresh}${warn}${owner}`);
+    const parts: string[] = [`${u.tokens ? fmt(u.tokens) : '—'} tok`];
+    if (u.sessions !== null) parts.push(`${u.sessions} sess`);
+    if (u.compactions !== null) parts.push(`${u.compactions} compact`);
+    if (u.contextWindow !== null) parts.push(`[ctx] ${fmt(u.contextWindow)}`);
+    const model = u.model ? ` ${u.model}` : '';
+    console.log(`  ${u.agent.padEnd(8)} ${parts.join(' · ')}  [${acc}]${model}${owner}`);
   }
   if (!installedCount) {
     console.log('');
@@ -291,12 +299,12 @@ async function doStart(): Promise<void> {
   const existing = loadState(repoDir);
   const installed = ledger.filter((u) => u.installed);
   if (!installed.length) {
-    console.error('kalaga: no agent CLIs found on this machine (looked for agy, cursor-agent, grok, claude, codex on PATH)');
+    console.error('kalaga: no agent CLIs found on this machine (looked for agy, cursor-agent, grok, claude, codex, pi on PATH)');
     return;
   }
   const recs = rankTakers(ledger, null, existing?.owner ?? null);
   if (!recs.length) {
-    console.error('kalaga: installed agents have no headroom — wait for a reset (kala status shows the windows)');
+    console.error('kalaga: no installed agent can take over — the one that hit its limit is excluded (kala status)');
     return;
   }
   const choice = await pick(recs, ledger, null);
@@ -508,18 +516,18 @@ function printVersion(): void {
 }
 
 function printHelp(): void {
-  console.log(`kalaga — local handoff across agy / cursor / grok / claude / codex
+  console.log(`kalaga — local handoff across agy / cursor / grok / claude / codex / pi
 
   kala                      pick an installed agent and start
   kala init [--force] [--no-hooks]
                             create .kala/state.yaml + install checkpoint hooks
-  kala status               headroom per agent + handoff state
+  kala status               measured usage per agent + handoff state
   kala run <agent>          interactive session; on exit, offer a handoff
   kala recover              trap after a limit (even if launched outside kala)
   kala switch <agent>       hand off to <agent> now
   kala resume [agent]       reopen a captured session by id (default: owner)
   kala trust [status|revoke <path>|revoke --all]
-  kala hooks install [--agents claude,agy,cursor,grok,codex]
+  kala hooks install [--agents claude,agy,cursor,grok,codex,pi]
                             install/merge checkpoint hooks in this repo
   kala hooks status         show installed hooks + last checkpoint age
   kala hooks uninstall      remove Kalaga hooks (preserve user hooks)
@@ -530,11 +538,14 @@ function printHelp(): void {
     --assume-limit          on a TTY, treat a store-less exit as a limit hit
     --force                 kala init replaces an existing state file
     --no-hooks              skip automatic checkpoint hook setup during kala init
-    --agents <list>         comma-separated hook agents (claude,agy,cursor,grok,codex)
+    --agents <list>         comma-separated hook agents (claude,agy,cursor,grok,codex,pi)
 
-  Headroom for Claude, Grok, and Codex is labeled [logged] (what the local
-  store recorded). A separate Cursor CLI is [est.]. agy tokens stay unset;
-  session ids come from ~/.gemini/antigravity-cli when present (resume / live-ask).
+  Usage for Claude, Grok, Codex, and Pi is labeled [logged] (what the local
+  store recorded); a separate Cursor CLI is [est.]; agy tokens stay unset.
+  There is no ceiling and no "left" figure — status prints tokens, session
+  count, compaction count, and Pi's [ctx] window for the active model, which is
+  information, not a budget. Session ids come from ~/.gemini/antigravity-cli
+  when present (resume / live-ask). PI_BIN / KALA_PI_BIN override the pi path.
 
   When cursor-agent and grok are the same executable, Kalaga keeps one grok
   pool. kala run cursor launches grok. A different cursor-agent binary stays

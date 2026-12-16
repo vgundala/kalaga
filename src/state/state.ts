@@ -169,6 +169,11 @@ export function externalStateFiles(repoDir: string): string[] {
   }
   // Fallback for the common convention even when no instruction file names it.
   for (const cand of ['.session_state.yaml', '.session_state.json']) addIfStateFile(cand);
+  // FEAT-011 P8: pi's crust extension archives handoffs to YAML. Detected by
+  // known path only — the archive body is never read (it may hold secrets).
+  if (existsAsFile(path.join(repoDir, '.pi', '.crust-auto-state.yaml'))) {
+    found.add('.pi/.crust-auto-state.yaml');
+  }
   return [...found];
 }
 

@@ -4,7 +4,7 @@
 |-------|-------|
 | **ID** | FEAT-011 |
 | **Version** | v1 |
-| **Status** | `draft` |
+| **Status** | `implemented` (2026-12-16 v1 amendment: hook shim Out → In, P11/P12 added; no CERT filed) |
 | **Date** | 2026-12-16 |
 | **Owner** | Technical lead |
 | **Depends on** | ARCH-001 v1; ARCH-002 v1; SEC-001 v1; FEAT-002 v1; FEAT-003 v2; FEAT-004 v3; FEAT-009 v1 |
@@ -38,18 +38,21 @@ live-ask, and first-run discovery.
 - Interactive launch (`pi`), resume (`pi --session <id>`), headless live-ask.
 - Session discovery from `~/.pi/agent/sessions/` (JSONL), token ledger,
   `sessionFresh`, `lastSessionText`.
-- Provider rate-limit / quota signatures in shared `LIMIT_PATTERNS`.
+- Provider rate-limit / quota signatures in a **narrow Pi-only** pattern list
+  (`PI_LIMIT_PATTERNS`), not the shared `LIMIT_PATTERNS` (P9).
 - First-run discovery and an explicit "pi not found" hint (P6).
+- **A generated checkpoint extension** at `.pi/extensions/kalaga-checkpoint/index.js`
+  (P11). Moved Out → In on 2026-12-16: the user requires the in-session nudge so
+  context is preserved before a compaction collapses the transcript; FEAT-009
+  absorb after the fact is not the same thing.
 - README / `--help` / CHANGELOG / tests coverage.
 
 **Out:**
 
 - Ceiling / headroom modelling for Pi — superseded by FEAT-012.
-- A Pi checkpoint-hook shim. Deferred: when the crust extension is present,
-  FEAT-009 absorb covers continuity (P7). A generated
-  `.pi/extensions/kalaga-checkpoint/` shim is a separate later slice.
 - Reading crust YAML archives (`.pi/crust-history/`) — archives may contain
-  secrets; not a state source.
+  secrets; not a state source. Only the known path `.pi/.crust-auto-state.yaml`
+  is detected, never parsed.
 
 ---
 
@@ -81,6 +84,8 @@ live-ask, and first-run discovery.
 | P8 | `tests/run.ts` section `FEAT-011` covers P1–P7 against fixture session JSONL (header, `model_change`, assistant usage, tool results, error line). The registry test asserts every `AGENT_ORDER` key resolves both adapters. |
 | P9 | **Pi is non-interference, not a limit suspect.** Pi consumes tokens through an API, rarely hits a limit, and auto-compacts. Kalaga must not treat compaction, retry, or context-overflow notices as a session end for Pi. Concretely: Pi gets a narrow `limitPatterns` list (terminal provider quota errors only), **never** the shared `LIMIT_PATTERNS`; compaction/retry output is not a session-end signal; and P5's tool-result discard is what keeps an error line Pi merely *read* from firing the trap. Verified vendor strings that the shared patterns would catch: `"Compacting context"`, `"Auto-compacting..."`, `"exceeded request buffer limit while retrying upstream"`, `"Hugging Face rate limit reached; retry in <n>s"` (matches `rate[ -]?limit(?:ed\| exceeded\| reached)`). |
 | P10 | A same-vendor handoff restores the real transcript via `--session <id>`. A cross-vendor handoff must not claim to carry the transcript — it carries `.kala/state.yaml` only. |
+| P11 | The checkpoint extension carries **zero policy**: no thresholds, ages, or cooldowns in the generated file. It maps pi events to kalaga events (`turn_end`→`PostToolUse`, `agent_before_settle`→`Stop`, `session_before_compact`→`PreCompact`), asks `kala _hook`, and injects the answer as a `custom_message` entry with `continue: true` at a boundary pi can act on. Nudges are gated by kalaga's staleness policy — an unconditional `continue: true` is an endless loop (pi `docs/extensions.md`). Install prints the project-trust requirement; uninstall refuses to delete a file it did not write. |
+| P12 | **`agent_end` is not the exit point.** Pi may still auto-retry or auto-compact after it, so the terminal boundary is `agent_settled` (notification-only) and the actionable nudge is `agent_before_settle`. The compaction checkpoint fires on `session_before_compact`, before the summary collapses the transcript — the highest-value checkpoint on any vendor. It is best-effort: pi proceeds with compaction either way. |
 
 ---
 
@@ -90,7 +95,8 @@ live-ask, and first-run discovery.
 |------|-------|
 | `src/config.ts` | `AgentKey` += `pi`; `PI_BIN` / `KALA_PI_BIN` override in resolution |
 | `src/adapters/pi.ts` | store adapter: discovery, usage, sessionFresh, lastSessionText, argv |
-| `src/adapters/pi-hook.ts` | hook policy (deferred slice; registry needs the entry) |
+| `src/adapters/pi-hook.ts` | hook policy + `PI_EXTENSION_REL` |
+| `src/hooks.ts` | pi extension install / status / uninstall, trust hint |
 | `src/adapters/index.ts`, `hook-index.ts` | registry entries |
 | `src/limits.ts` | provider 429 / quota phrasings |
 | `src/state/state.ts` | P7 external-state path |
@@ -98,7 +104,7 @@ live-ask, and first-run discovery.
 | `tests/run.ts` | P8 |
 | `README.md`, `docs/specs/INDEX.md` | roster + spec row |
 
-**Pass:** P1–P8 met, `npm test` green.
+**Pass:** P1–P12 met, `npm test` green, `kala hooks install --agents pi` writes a syntactically valid extension and `kala hooks status` reports its events.
 
 **Not a pass:** a Pi adapter that reads the session directory name instead of
 the header `cwd`, or that surfaces tool-result text to the trap.
@@ -107,6 +113,9 @@ the header `cwd`, or that surfaces tool-result text to the trap.
 
 ## 6. Open decisions
 
-- **Hook shim, later slice:** generated per-repo `.pi/extensions/kalaga-checkpoint/index.js` (recommended; keeps policy in `hook.ts`) vs a path entry in `~/.pi/agent/settings.json` pointing at kalaga's own copy. Project-local extensions load only after project trust, so install must print the trust hint.
+- **Hook placement — resolved (P11):** generated per-repo
+  `.pi/extensions/kalaga-checkpoint/index.js`, auto-discovered one level deep,
+  with policy kept in `hook.ts`. A `settings.json` path entry was rejected: it
+  would write outside the repo and survive `kala hooks uninstall`.
 - **Pi as multiplier:** one `pi` install spans several provider pools. Whether `kala status` should break Pi down per provider is out of scope for v1.
 - **Cross-CLI context portability (FEAT-013 candidate):** switching CLI or model to get a different personality while keeping context intact is the user-visible half of Kalaga's promise, and today only same-vendor resume delivers it. Needs its own spec: which artifact carries context across vendors (state.yaml, transcript tail, crust YAML archives, Pi `/handoff`), and how secrets in archives are handled.

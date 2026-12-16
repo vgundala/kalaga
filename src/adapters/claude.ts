@@ -106,7 +106,6 @@ const config: AgentConfig = {
   trustFlags: [],
   headless: ['--disallowedTools', 'Edit,Write,MultiEdit,Bash', '-p', '--output-format', 'text'],
   resumeByIdPrefix: ['-r'],
-  ceiling: 250_000,
   limitPatterns: [...LIMIT_PATTERNS],
   store: { kind: 'jsonl' },
 };

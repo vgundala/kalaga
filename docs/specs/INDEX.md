@@ -28,8 +28,8 @@ Certification records (pass / waive evidence) live under
 | FEAT-009 | [v1](FEAT-009-external-state.v1.md) | External state detect + absorb + steer | `done` (`CERT-011`) |
 | FEAT-010 | [v1](FEAT-010-auto-gitignore.v1.md) | Auto-manage `.gitignore` | `done` (`CERT-012`) |
 | OPS-006 | [v1](OPS-006-cli-surface-prune.v1.md) | CLI surface prune (extractor-only public surface) | `done` (`CERT-013`) |
-| FEAT-011 | [v1](FEAT-011-pi-adapter.v1.md) | Pi coding agent adapter | `draft` |
-| FEAT-012 | [v1](FEAT-012-usage-ledger.v1.md) | Measured usage ledger (no invented ceiling) | `draft` |
+| FEAT-011 | [v1](FEAT-011-pi-adapter.v1.md) | Pi coding agent adapter | `implemented` |
+| FEAT-012 | [v1](FEAT-012-usage-ledger.v1.md) | Measured usage ledger (no invented ceiling) | `implemented` |
 
 Certify evidence: [`history/README.md`](history/README.md).
 

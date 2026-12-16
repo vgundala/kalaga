@@ -104,7 +104,6 @@ const config: AgentConfig = {
   trustFlags: [],
   headless: ['--mode', 'plan', '--effort', 'low', '--disable-slash-commands', '-p', '--output-format', 'text'],
   resumeByIdPrefix: ['--conversation'],
-  ceiling: 250_000,
   limitPatterns: [...LIMIT_PATTERNS],
   store: { kind: 'meta', dir: '.gemini/antigravity-cli' },
   metadataOnlyStore: true,

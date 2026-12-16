@@ -17,8 +17,14 @@ export interface AgentUsage {
   installed: boolean;
   tokens: number;
   exact: boolean;
-  ceiling: number;
-  remaining: number;
+  /** FEAT-012 U3: sessions discovered for this repo. null = unknown. */
+  sessions: number | null;
+  /** FEAT-012 U11: compaction entries recorded for this repo. null = unknown. */
+  compactions: number | null;
+  /** FEAT-012 U10: real context window of the active model, when cataloged. */
+  contextWindow: number | null;
+  /** Active model as `provider/modelId`, when known. */
+  model: string | null;
   lastUsed: number | null;
   sessionHint: string | null;
 }
@@ -53,8 +59,10 @@ export async function readLedger(repoDir: string): Promise<AgentUsage[]> {
       installed: isInstalled(cfg),
       tokens: u.tokens,
       exact: exactFor(cfg),
-      ceiling: cfg.ceiling,
-      remaining: Math.max(0, cfg.ceiling - u.tokens),
+      sessions: u.sessions ?? null,
+      compactions: u.compactions ?? null,
+      contextWindow: u.contextWindow ?? null,
+      model: u.model ?? null,
       lastUsed: u.lastUsed,
       sessionHint: u.sessionHint,
     };

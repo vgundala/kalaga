@@ -2,7 +2,7 @@
 
 **Local handoff across AI coding CLIs.** Use all your subscriptions efficiently.
 
-Kalaga (`kala`) sits in front of the agent tools you already use—Antigravity (`agy`), Grok Build, Claude Code, and OpenAI Codex (`codex`). When one hits a usage or session limit, it refreshes a shared project handoff file and lets you continue on another installed agent with a single keypress.
+Kalaga (`kala`) sits in front of the agent tools you already use—Antigravity (`agy`), Grok Build, Claude Code, OpenAI Codex (`codex`), and the Pi Coding Agent (`pi`). When one hits a usage or session limit, it refreshes a shared project handoff file and lets you continue on another installed agent with a single keypress.
 
 *Kalaga* (Telugu): a mix / blending — capacity across CLIs without replacing them. The shell command is `kala`.
 
@@ -18,7 +18,7 @@ Kalaga is the handoff layer that came out of that. Switching tools by hand means
 |---|---|
 | **License** | MIT |
 | **Runtime** | Node.js ≥ 22.18 (LTS 22 / 24 / 26) |
-| **Agents** | Antigravity (`agy`) · Grok Build (`grok`, and `cursor-agent` when it is the same executable) · Claude Code · OpenAI Codex (`codex`) |
+| **Agents** | Antigravity (`agy`) · Grok Build (`grok`, and `cursor-agent` when it is the same executable) · Claude Code · OpenAI Codex (`codex`) · Pi (`pi`, a harness over ChatGPT / Copilot / Google AI Ultra / Grok / BYO models) |
 | **Install** | `npm install -g kalaga`, or source symlink / `node bin/kala` |
 
 ## Requirements
@@ -84,7 +84,7 @@ kala status      # or: node bin/kala status
 cd your-project
 kala init
 kala status
-kala run claude          # or: agy | cursor | grok | codex
+kala run claude          # or: agy | cursor | grok | codex | pi
 # On a limit hit → pick the next agent from the menu
 # After that vendor’s window resets:
 kala resume claude
@@ -96,14 +96,14 @@ kala resume claude
 kala                               Pick an installed agent and start
 kala init [--force] [--no-hooks]   Create .kala/state.yaml + install checkpoint hooks
                                    + create/append .gitignore (.kala/, hook files)
-kala status                        Headroom per agent + handoff state
+kala status                        Measured usage per agent + handoff state
 kala run <agent>                   Interactive session; post-exit handoff
 kala recover                       Trap after a limit when the agent was launched outside kala
 kala switch <agent>                Hand off now
 kala resume [agent]                Reopen a captured session by id (default: owner)
 kala trust [status|revoke <path>|revoke --all]
                                    Manage Kalaga path trust grants
-kala hooks install [--agents claude,agy,cursor,grok,codex]
+kala hooks install [--agents claude,agy,cursor,grok,codex,pi]
                                    Install/merge checkpoint hooks in this repo
 kala hooks status                  Show installed hooks + last checkpoint age
 kala hooks uninstall               Remove Kalaga hooks (keep user hooks)
@@ -119,7 +119,7 @@ Kalaga is an orchestrator / extractor: it launches CLIs and keeps `.kala/state.y
 | Kept | Role |
 |------|------|
 | `kala` / `run` / `switch` / `resume` | The launch and handoff verbs (`resume` reopens a captured session id) |
-| `init` / `status` | Bootstrap + headroom / handoff summary |
+| `init` / `status` | Bootstrap + measured usage / handoff summary |
 | `recover` | Trap after a limit hit when the agent ran outside kala |
 | `hooks` / `trust` | Checkpoint hooks and path-trust grants |
 
@@ -158,11 +158,23 @@ a limit assumption nobody saw.
 
 **Live-ask:** `kala switch` may ask the previous agent for a YAML update when Kalaga still has a fresh session id for that agent (headless, 30 second timeout). The call resumes that session and passes the vendor trust flag when this directory already has a Kalaga grant. A limit exit does not ask the agent that just ran out. If the ask fails, the existing state stays.
 
-**Continuous checkpointing (`kala init` / `kala hooks`):** `kala init` automatically installs non-destructive lifecycle hooks for the supported agents found on your `PATH` — Claude Code (`.claude/settings.local.json`), Antigravity (`.agents/hooks.json`), Cursor (`.cursor/hooks.json`), Grok (`.grok/hooks/kalaga-checkpoint.json`), and/or Codex (`.codex/hooks.json`). When `cursor-agent` is Grok Build, init installs the Grok hook only. Pass `kala init --no-hooks` to skip, or run `kala hooks install [--agents claude,agy,cursor,grok,codex]` separately (`--agents cursor` still writes the Cursor file when you ask for it). While you work, Kalaga tracks edits and checkpoint age in `.kala/.hook-state.json` (deduplicating cross-vendor calls) and nudges the active agent to refresh `.kala/state.yaml` when stale. Grok requires project folder trust (`/hooks-trust`) before executing repo hooks. Use `kala hooks status` to inspect installed hooks and checkpoint age, and `kala hooks uninstall` at any time to remove only Kalaga entries cleanly.
+**Continuous checkpointing (`kala init` / `kala hooks`):** `kala init` automatically installs non-destructive lifecycle hooks for the supported agents found on your `PATH` — Claude Code (`.claude/settings.local.json`), Antigravity (`.agents/hooks.json`), Cursor (`.cursor/hooks.json`), Grok (`.grok/hooks/kalaga-checkpoint.json`), and/or Codex (`.codex/hooks.json`), and/or Pi (`.pi/extensions/kalaga-checkpoint/index.js`). When `cursor-agent` is Grok Build, init installs the Grok hook only. Pass `kala init --no-hooks` to skip, or run `kala hooks install [--agents claude,agy,cursor,grok,codex,pi]` separately (`--agents cursor` still writes the Cursor file when you ask for it). While you work, Kalaga tracks edits and checkpoint age in `.kala/.hook-state.json` (deduplicating cross-vendor calls) and nudges the active agent to refresh `.kala/state.yaml` when stale. Grok requires project folder trust (`/hooks-trust`) before executing repo hooks, and Pi loads `.pi/extensions` only after the project is trusted. Use `kala hooks status` to inspect installed hooks and checkpoint age, and `kala hooks uninstall` at any time to remove only Kalaga entries cleanly.
 
 **Same-agent continuity:** `kala resume` reopens a captured session id when the vendor supports it. The conversation already has context, so Kalaga does not inject a handoff prompt. Session ids are discovered from each vendor’s local store when a stable signature exists (Claude jsonl, Cursor chat meta, Grok sqlite, Codex sqlite/rollout jsonl, Antigravity `~/.gemini/antigravity-cli`).
 
-**Headroom:** `kala status` labels Claude, Grok, and Codex `[logged]` (usage recorded in the local store for the current repo only; Claude, Grok, and Codex count fresh non-cached tokens from the last 5 hours — not account-wide or web/mobile usage). Cursor is `[est.]`. agy shows no token spend (no public usage API); its conversation id is still captured for resume and live-ask when present. These are not the vendor’s remaining balance.
+**Measured usage, not headroom:** `kala status` prints what was actually recorded — tokens, session count, compaction count, and (for Pi) the real context window of the model the session is running. Claude, Grok, Codex, and Pi are `[logged]` (usage recorded in the local store for the current repo only; fresh non-cached tokens from the last 5 hours — not account-wide or web/mobile usage). Cursor is `[est.]`. agy shows no token spend (no public usage API); its conversation id is still captured for resume and live-ask when present.
+
+```text
+kalaga · my-project · main
+
+  agy      — tok  [est.]
+  grok     480k tok · [logged]
+  claude   480k tok · [logged]
+  codex    — tok  [logged]
+  pi       1.2M tok · 3 sess · 3 compact · [ctx] 384k  [logged] ai-server/qwen-multi · owns handoff
+```
+
+There is **no ceiling and no "left" figure**. The old `tokens/250k … left` row was a fixed builtin guess, not the vendor's balance, and it cannot forecast a limit hit — a limit arrives whether or not the estimate says so. A context window is a model property, not a budget: it is printed as information and never used to rank or gate anything. A handoff is triggered by the limit-hit signal itself (exit trap + transcript signature).
 
 `kala init` and `kala hooks install` auto-create or append `.gitignore` entries for `.kala/` and machine-local hook configs. Never store secrets in handoff state.
 
@@ -175,7 +187,9 @@ Kalaga owns the handoff contract (`.kala/state.yaml`, switch, resume, ranking). 
 | **Claude folder trust** | Claude’s own “trust this folder?” (often defaults to No / exit) | Noted on stderr right before Claude launches. Kalaga’s `trust.yaml` does not cover this. |
 | **Antigravity (agy) sessions** | Resume / live-ask after `agy` | Ids from `~/.gemini/antigravity-cli/cache/last_conversations.json` when `conversations/<uuid>.db` exists. No token ledger. |
 | **Grok live-ask** | Large sessions may exceed the 30s ask | Headless ask uses low reasoning / one turn; on miss: keep existing `state.yaml`. |
-| **Cursor headroom** | `[est.]` in `kala status` | Coarse heuristic only; not quota. |
+| **Cursor usage** | `[est.]` in `kala status` | Coarse heuristic only; not quota. |
+| **Pi models** | `[ctx] 384k` for a 384k-mode session | Read from Pi's own catalog for the active model; no catalog entry → nothing printed, never a guess. Display only. |
+| **Pi extensions** | Checkpoint hook at `.pi/extensions/kalaga-checkpoint/index.js` | Pi loads it only after project trust; install prints the trust requirement. |
 | **Limit detection** | Limit menu after exit | Best-effort phrase match on local session tails. |
 | **Vendor login / plan UI** | Sign-in or upgrade banners inside a TUI | Not automated. |
 | **Headless `-p` hooks (`agy` / `grok`)** | One-shot `-p` runs may wait on a `Stop` follow-up | Interactive PTY sessions and mid-turn `PostToolUse` checkpoints complete normally. |
@@ -198,7 +212,7 @@ hooks:
   timeout_seconds: 5
 ```
 
-Headroom numbers in `kala status` use fixed builtin ceilings. Claude and Grok are labeled `[logged]`; Cursor is `[est.]`; agy tokens stay unset. Limit-detection phrases and binary names live in `src/config.ts`.
+`kala status` shows measured usage; there are no builtin ceilings. Claude, Grok, Codex, and Pi are labeled `[logged]`; Cursor is `[est.]`; agy tokens stay unset. Limit-detection phrases and binary names live in `src/config.ts` and `src/limits.ts` (Pi uses a narrow, Pi-only list).
 
 ## Security
 
