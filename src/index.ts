@@ -72,12 +72,22 @@ async function printStatus(): Promise<void> {
   const branch = show(currentBranch(repoDir) ?? '', 200);
   console.log(`kalaga · ${show(path.basename(repoDir), 200)}${branch ? ` · ${branch}` : ''}`);
   console.log('');
+  let installedCount = 0;
   for (const u of ledger) {
+    const owner = state?.owner && rosterKey(state.owner) === u.agent ? ' · owns handoff' : '';
+    if (!u.installed) {
+      console.log(`  ${u.agent.padEnd(8)} not installed — no CLI on PATH${owner}`);
+      continue;
+    }
+    installedCount += 1;
     const warn = u.remaining <= 15000 && u.tokens > 0 ? ' ⚠' : '';
     const acc = u.exact ? 'logged' : 'est.';
-    const owner = state?.owner && rosterKey(state.owner) === u.agent ? ' · owns handoff' : '';
     const fresh = isFresh(u) ? 'ok' : (u.tokens === 0 ? '?' : 'low');
     console.log(`  ${u.agent.padEnd(8)} ${fmt(u.tokens).padStart(8)}/${fmt(u.ceiling)}  ${fmt(u.remaining).padStart(7)} left  [${acc}] ${fresh}${warn}${owner}`);
+  }
+  if (!installedCount) {
+    console.log('');
+    console.log('  no supported agent CLI on PATH — kala cannot launch anything yet.');
   }
   if (state) {
     const status = show(state.status, 40);

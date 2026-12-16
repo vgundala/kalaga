@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `kala status` no longer reports headroom for an agent whose CLI is not installed. Previously every supported agent printed a `0/250k … 250k left … ok` row even with nothing on `PATH`, so a first run on a clean machine looked like a healthy, ready-to-launch setup. Uninstalled agents now print `not installed — no CLI on PATH`, and when none are installed Kalaga says so plainly instead of implying a launch is possible.
+- CI now runs the 3-OS × Node 22/24/26 matrix on `release/**` branch pushes, not only on `main` and pull requests. Release branches previously produced no CI evidence at all.
+
 ## 0.9.3 — 2026-12-16
 
 - The post-exit trap no longer fabricates a limit hit from a store-tail scan. Both tail scans (`refreshState` and the recover path) ran with an unknown exit code, and the false-positive filters only applied to a clean exit — so a recovered provider 429, a compaction/retry notice, or error text the agent merely read from a log could be recorded as `<agent> limit hit` and written into `.kala/state.yaml`. A null exit code is now treated as a tail scan and filtered like a clean exit; explicit vendor limits, error-anchored lines, and definite non-zero exits still match.

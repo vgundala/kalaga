@@ -922,14 +922,27 @@ await test('symlink state.yaml and trust.yaml are refused', () => {
   }
 });
 
-function runKala(args: string[], cwd: string): { status: number | null; stdout: string; stderr: string } {
+function runKala(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): { status: number | null; stdout: string; stderr: string } {
   const res = spawnSync(process.execPath, [BIN, ...args], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, HOME, KALA_HOME: KALA },
+    env: { ...process.env, HOME, KALA_HOME: KALA, ...extraEnv },
   });
   return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
 }
+
+await test('status marks agents with no CLI on PATH instead of showing headroom', () => {
+  const repo = path.join(ROOT, 'status-no-agents');
+  fs.mkdirSync(repo, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  const emptyBin = path.join(ROOT, 'status-empty-bin');
+  fs.mkdirSync(emptyBin, { recursive: true });
+  const res = runKala(['status'], repo, { PATH: emptyBin });
+  assert.strictEqual(res.status, 0);
+  assert.match(res.stdout, /not installed/, res.stdout);
+  assert.doesNotMatch(res.stdout, /left\s+\[/, `headroom line leaked into status:\n${res.stdout}`);
+  assert.match(res.stdout, /no supported agent CLI on PATH/, res.stdout);
+});
 
 await test('build dist and npm pack runs as plain JS', () => {
   const pkgRoot = path.join(ROOT, 'pkg-build');
