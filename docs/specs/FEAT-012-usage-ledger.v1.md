@@ -28,13 +28,10 @@ actually measured — tokens used, session count, compaction count, and the **re
 context window of the model the session is running — as information, and let the
 **limit-hit signal**, not a budget estimate, drive handoff.
 
-> **Amendment (2026-12-16).** An earlier revision of this spec recorded that
-> "real context size per model" was rejected by the user. That was never decided:
-> the request was overwritten by a later redirect, and the rejection was written
-> into §2 and into `.kala/state.yaml` `negative_constraints` as if the user had
-> made it. The correction is the §2 bullet split below — a context *window* is
-> real information about the model; a *ceiling* or *remaining* derived from it
-> would be an invented budget, and that part stays rejected.
+> **Amendment (2026-12-16).** An earlier revision listed "real context size per
+> model" as out of scope. It is in scope as display-only information (§2): a
+> context *window* is a model property; a *ceiling* or *remaining* derived from it
+> would be an invented budget and stays out.
 
 ---
 

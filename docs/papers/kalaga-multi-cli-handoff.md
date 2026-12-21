@@ -1,6 +1,6 @@
 # Kalaga: Interactive Handoff Across Multi-Subscription AI Coding CLIs
 
-**Working paper** · November 2026  
+**Working paper** · November 2026 (revised December 2026 for Codex, Pi, and measured usage)  
 **Status:** Draft for publication / preprint  
 **Author:** Vinay Gundala (Infoverse Data LLC)  
 **Software:** Kalaga (`kala`) — local zero-dependency harness for interactive coding agents  
@@ -11,7 +11,7 @@
 
 ## Abstract
 
-Developers increasingly hold concurrent subscriptions to several AI coding command-line interfaces (CLIs)—Claude Code, Cursor Agent, Grok, Antigravity (`agy`), and others. When one vendor’s usage window ends mid-task, switching tools usually forces a manual re-briefing: paste a chat summary, hope the repository alone carries intent, or restart the plan. **Kalaga**—named from Telugu for a mix or blending—is a local, dependency-free Node.js harness that preserves *interactive* TTY sessions, detects usage limits from each vendor’s on-disk session store (without piping the agent UI), maintains a repo-local handoff contract (`.kala/state.yaml`), and offers a one-keypress picker for the next installed agent. Same-vendor continuity uses captured session identifiers and native resume where available; cross-vendor continuity uses a sanitized protocol inject plus an optional headless “live-ask” update from the finishing agent. This paper states the design constraints, architecture, security posture, and a competitive landscape of related handoff, resume, account-switch, and orchestration tools as of late 2026.
+Developers increasingly hold concurrent subscriptions to several AI coding command-line interfaces (CLIs)—Claude Code, Cursor Agent, Grok, Antigravity (`agy`), OpenAI Codex, the Pi Coding Agent, and others. When one vendor’s usage window ends mid-task, switching tools usually forces a manual re-briefing: paste a chat summary, hope the repository alone carries intent, or restart the plan. **Kalaga**—named from Telugu for a mix or blending—is a local, dependency-free Node.js harness that preserves *interactive* TTY sessions, detects usage limits from each vendor’s on-disk session store (without piping the agent UI), maintains a repo-local handoff contract (`.kala/state.yaml`), and offers a one-keypress picker for the next installed agent. Same-vendor continuity uses captured session identifiers and native resume where available; cross-vendor continuity uses a sanitized protocol inject plus an optional headless “live-ask” update from the finishing agent. This paper states the design constraints, architecture, security posture, and a competitive landscape of related handoff, resume, account-switch, and orchestration tools as of late 2026.
 
 ---
 
@@ -97,7 +97,7 @@ Kalaga records session identifiers from vendor artifacts (e.g. Claude jsonl nami
 ### 3.4 Limit trap and ledger
 
 - **Trap:** post-exit tail scan for per-agent limit signatures in vendor stores—not live UI scrape.
-- **Ledger:** headroom labeled `exact` where the vendor exposes usable counts (Claude, Grok paths), otherwise estimate; Antigravity may be unknown. Server-side quotas remain authoritative.
+- **Ledger:** measured usage only — tokens, session count, compaction count, and for Pi the active model's context window — labeled `[logged]` where read from a local store (Claude, Grok, Codex, Pi) and `[est.]` otherwise (Cursor); Antigravity shows none. There is no ceiling or "remaining" figure, and ranking carries no headroom term: a limit hit cannot be forecast from token counts, so the limit signal itself triggers handoff. Server-side quotas remain authoritative.
 
 ### 3.5 Trust propagation
 
@@ -150,7 +150,7 @@ Sources: project READMEs and product pages for [catchup](https://github.com/wilb
 | Auto-failover | No silent interactive switch | Extra keypress; safer for paid quotas |
 | Limit detection | Store signatures after exit | Depends on vendor log layout; agy may need assume-limit |
 | Dependency surface | Zero npm deps | Less parsing power than multi-format transcript tools |
-| Agent coverage | agy / cursor / grok / claude | Narrower than Continues / catchup / AgentBridge |
+| Agent coverage | agy / cursor / grok / claude / codex / pi | Narrower than Continues / catchup / AgentBridge; Pi extends reach to any provider Pi drives |
 | Trust | Explicit path grant propagation | One prompt; no invented `--trust` |
 
 ---
@@ -173,7 +173,7 @@ Residual risks include PATH resolution at first binary lookup, incomplete vendor
 
 1. **Cross-agent memory is not a merged transcript.** Agents that need full dialogue history should prefer same-tool `resume` or a transcript-oriented tool.
 2. **Vendor layout fragility.** Trap patterns and session capture break when CLIs change on-disk formats; maintenance is ongoing.
-3. **Headroom honesty.** Cursor/agy estimates and unknown windows must be labeled as such; server quotas win.
+3. **Usage honesty.** Kalaga reports only what local stores recorded (Cursor is an estimate, agy has none) and never derives a remaining-quota figure; server quotas win.
 4. **Platform completeness.** Windows PATH / PATHEXT and CI packaging are operational tracks, not core algorithm.
 5. **Out of scope by design:** model-quality routing, cloud sync, daemon mode, npm dependency growth without a new architecture decision.
 
@@ -190,12 +190,12 @@ Multi-subscription AI coding is now common; continuity across CLIs is still frag
 | Command | Purpose |
 |---------|---------|
 | `kala init` | Create `.kala/state.yaml` from git facts |
-| `kala status` | Headroom + handoff summary |
+| `kala status` | Measured usage + handoff summary |
 | `kala run <agent>` | Interactive session; post-exit tiers |
 | `kala recover` | Trap after non-kalaga launch |
 | `kala switch <agent>` | Immediate handoff |
 | `kala resume [agent]` | Native session reopen |
-| `kala state …` | Manual field edits |
+| `kala hooks …` | Install / inspect / remove checkpoint hooks |
 | `kala trust …` | List / revoke grants |
 
 ## Appendix B — Companion documents
