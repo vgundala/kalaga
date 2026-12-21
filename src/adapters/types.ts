@@ -4,6 +4,16 @@ export interface UsageSnapshot {
   tokens: number;
   lastUsed: number | null;
   sessionHint: string | null;
+  /** FEAT-012 U3: session records discovered for this repo. null = unknown,
+   *  and a `?` is honest where a guess is not. */
+  sessions?: number | null;
+  /** FEAT-012 U11: recorded compaction entries. null = scan budget exhausted. */
+  compactions?: number | null;
+  /** FEAT-012 U10: the real context window of the model this session runs.
+   *  Only for agents that publish a local catalog (pi). Never a quota. */
+  contextWindow?: number | null;
+  /** `provider/modelId` of the session's active model. */
+  model?: string | null;
 }
 
 export interface VendorAdapter {

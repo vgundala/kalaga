@@ -8,9 +8,10 @@ import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { AGENT_ORDER, kalagaHome } from './config.ts';
 import type { HandoffState } from './state/state.ts';
+import { STATE_CONTRACT } from './state/state.ts';
 
 export const FIELD_MAX = {
-  goal: 1000, next_step: 500, notes: 2000,
+  goal: 1000, next_step: 500, notes: 2000, summary: 400,
   // FEAT-003 H2: list-item caps (done: 12 items × 300; negatives: 20 × 200).
   doneItem: 300, doneItems: 12, negItem: 200, negItems: 20,
   // Rich inject only: path strings from git / YAML — same control strip + cap.
@@ -27,11 +28,15 @@ export function sanitizeHandoffList(items: string[], count: number, item: number
 
 /** FEAT-003 H4: fixed standing orders — not user-controlled, appended to
  *  handoff / non-fresh launches and to the first-run stderr notice. */
+/** FEAT-014: the standing order now asks for a summary and names the pause.
+ *  Acting on the recorded state is fine; changing direction is not. */
 export const STANDING_ORDERS = [
   'Maintain .kala/state.yaml as you work. Before you stop or hit a limit, update:',
-  'goal, done (bullets of what landed), next_step (one action), notes, and',
-  'negative_constraints (failures not to repeat). The next agent will only see',
-  'that file plus a short inject.',
+  'goal, summary (what you actually did, in your own words), done (bullets of',
+  'what landed), next_step (one action), notes, and negative_constraints',
+  '(failures not to repeat). The next agent will only see that file plus a',
+  'short inject.',
+  STATE_CONTRACT,
 ].join(' ');
 
 /** Strip terminal escapes, C0/C1 controls (keep \n \t), bidi overrides, and DEL.
@@ -73,6 +78,7 @@ export function handoffInject(s: HandoffState, rich = false, fromOwner?: string 
   const st: HandoffState = {
     ...s,
     goal: sanitizeHandoffField(s.goal, FIELD_MAX.goal),
+    summary: sanitizeHandoffField(s.summary ?? '', FIELD_MAX.summary),
     next_step: sanitizeHandoffField(s.next_step, FIELD_MAX.next_step),
     notes: sanitizeHandoffField(s.notes, FIELD_MAX.notes),
     done: sanitizeHandoffList(s.done, FIELD_MAX.doneItems, FIELD_MAX.doneItem),
@@ -99,6 +105,7 @@ export function handoffInject(s: HandoffState, rich = false, fromOwner?: string 
   const lines = [
     base,
     `Goal: ${st.goal}`,
+    st.summary.trim() ? `Summary (what ${fromOwner ? sanitizeHandoffField(fromOwner, 80) : 'the last agent'} did): ${st.summary.trim()}` : '',
     st.done.length ? st.done.map((d) => `Done: ${d}`).join('\n') : '',
     `Next step: ${st.next_step}`,
     avoidConstraints.length ? `Avoid: ${avoidConstraints.join(' | ')}` : '',
@@ -113,4 +120,10 @@ export function handoffInject(s: HandoffState, rich = false, fromOwner?: string 
 /** P4: one-line continuation hint for stderr before the picker. */
 export function nextStepHint(s: HandoffState): string {
   return `next step: ${sanitizeHandoffField(s.next_step, 160)}`;
+}
+
+/** FEAT-014: one-line summary hint for stderr (status + the handoff gate). */
+export function summaryHint(s: HandoffState | null): string | null {
+  const t = (s?.summary ?? '').trim();
+  return t ? `summary: ${sanitizeHandoffField(t, 200)}` : null;
 }

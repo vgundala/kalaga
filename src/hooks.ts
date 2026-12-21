@@ -11,9 +11,78 @@ import { agentFor, isInstalled, loadHookConfig } from './config.ts';
 import type { HookConfig } from './config.ts';
 import { loadHookState } from './hook.ts';
 import { ensureGitignored } from './state/git.ts';
+import { PI_EXTENSION_REL } from './adapters/pi-hook.ts';
+export { PI_EXTENSION_REL };
 
-export type HookAgentKey = 'claude' | 'agy' | 'cursor' | 'grok' | 'codex';
-export const SUPPORTED_HOOK_AGENTS: HookAgentKey[] = ['claude', 'agy', 'cursor', 'grok', 'codex'];
+export type HookAgentKey = 'claude' | 'agy' | 'cursor' | 'grok' | 'codex' | 'pi';
+export const SUPPORTED_HOOK_AGENTS: HookAgentKey[] = ['claude', 'agy', 'cursor', 'grok', 'codex', 'pi'];
+
+/** FEAT-011 §6: pi has no hooks.json — it has extensions. Pi auto-discovers
+ *  `.pi/extensions/<name>/*.js`, but loads it only AFTER the project is
+ *  trusted, so install must say so (like Grok's /hooks-trust). */
+export const PI_TRUST_HINT =
+  'pi loads .pi/extensions only after the project is trusted — open pi in this folder once, answer the trust prompt, then /reload';
+
+/** Zero policy in the shim: kalaga decides when to nudge (edit threshold,
+ *  staleness, cooldown). The shim only maps pi events to kalaga events and
+ *  turns the answer into a custom_message entry at a boundary pi can act on. */
+function piExtensionSource(kalaBin: string): string {
+  return `// Managed by kalaga (kala hooks install --agents pi). Do not edit by hand.
+// No policy lives here: kalaga decides when to nudge. See PI_TRUST_HINT.
+import { execFileSync } from 'node:child_process';
+
+const BIN = ${JSON.stringify(kalaBin)};
+const EVENT_MAP = {
+  turn_end: 'PostToolUse',
+  agent_before_settle: 'Stop',
+  session_before_compact: 'PreCompact',
+};
+
+function ask(piEvent, payload) {
+  try {
+    const out = execFileSync(BIN, ['_hook', '--agent', 'pi', '--event', EVENT_MAP[piEvent]], {
+      input: JSON.stringify(payload ?? {}),
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    const j = JSON.parse(out || '{}');
+    const ctx = j && j.hookSpecificOutput ? j.hookSpecificOutput.additionalContext : (j && j.reason);
+    return typeof ctx === 'string' && ctx.trim() ? ctx : null;
+  } catch {
+    return null;
+  }
+}
+
+function entry(text, display) {
+  return { type: 'custom_message', customType: 'kalaga-checkpoint', content: text, display: display !== false };
+}
+
+export default function kalagaCheckpoint(pi) {
+  // Only boundary events are actionable in pi; entries/continue on other events
+  // are ignored. Nudges are gated by kalaga's policy, never unconditional —
+  // an unconditional continue: true is an endless loop (extensions.md).
+  pi.on('turn_end', async (event) => {
+    const nudge = ask('turn_end', { toolName: event && event.toolName ? event.toolName : null });
+    if (!nudge) return;
+    return { entries: [entry(nudge, false)], continue: true };
+  });
+
+  pi.on('agent_before_settle', async () => {
+    const nudge = ask('agent_before_settle', {});
+    if (!nudge) return;
+    return { entries: [entry(nudge, false)], continue: true };
+  });
+
+  // Compaction is the highest-value checkpoint on any vendor: it is about to
+  // collapse the transcript. Best effort — pi proceeds with compaction either way.
+  pi.on('session_before_compact', async () => {
+    const nudge = ask('session_before_compact', {});
+    if (!nudge) return;
+    return { entries: [entry(nudge, true)] };
+  });
+}
+`;
+}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -667,10 +736,30 @@ export function defaultInstallAgents(): HookAgentKey[] {
   return installed;
 }
 
+function installPiHooks(repoDir: string, kalaBin: string, _cfg: HookConfig): { gitignoreWarning: boolean } {
+  const file = path.join(repoDir, PI_EXTENSION_REL);
+  assertAncestorsSafe(repoDir, file, PI_EXTENSION_REL);
+  ensureSafeDirChain(repoDir, path.dirname(file), PI_EXTENSION_REL);
+  fs.writeFileSync(file, piExtensionSource(kalaBin), { mode: 0o644 });
+  return { gitignoreWarning: ensureHookGitignored(repoDir, PI_EXTENSION_REL) };
+}
+
+function uninstallPiHooks(repoDir: string): boolean {
+  const file = path.join(repoDir, PI_EXTENSION_REL);
+  let st: fs.Stats | null;
+  try { st = lstatOrNull(file); } catch { return false; }
+  if (!st) return false;
+  // Only remove a file kalaga wrote — never a user extension that happens to sit there.
+  const raw = fs.readFileSync(file, 'utf8');
+  if (!raw.includes('Managed by kalaga')) return false;
+  fs.unlinkSync(file);
+  return true;
+}
+
 export function installHooks(
   repoDir: string,
   opts: { agents?: HookAgentKey[]; kalaBin?: string; config?: HookConfig } = {},
-): { agents: HookAgentKey[]; kalaBin: string; agyGitignoreWarning: boolean; cursorGitignoreWarning: boolean; grokGitignoreWarning: boolean; codexGitignoreWarning: boolean } {
+): { agents: HookAgentKey[]; kalaBin: string; agyGitignoreWarning: boolean; cursorGitignoreWarning: boolean; grokGitignoreWarning: boolean; codexGitignoreWarning: boolean; piGitignoreWarning: boolean } {
   const agents = opts.agents ?? defaultInstallAgents();
   if (agents.length === 0) {
     throw new Error(`no hook agents specified (supported: ${SUPPORTED_HOOK_AGENTS.join(', ')})`);
@@ -678,7 +767,7 @@ export function installHooks(
   const kalaBin = opts.kalaBin ?? resolveKalaBin();
   const cfg = opts.config ?? loadHookConfig();
   const gitignoreWarning: Record<HookAgentKey, boolean> = {
-    claude: false, agy: false, cursor: false, grok: false, codex: false,
+    claude: false, agy: false, cursor: false, grok: false, codex: false, pi: false,
   };
   const installByAgent: Record<HookAgentKey, (repo: string, bin: string, hookCfg: HookConfig) => { gitignoreWarning: boolean }> = {
     claude: (repo, bin, hookCfg) => { installClaudeHooks(repo, bin, hookCfg); return { gitignoreWarning: false }; },
@@ -686,6 +775,7 @@ export function installHooks(
     cursor: installCursorHooks,
     grok: installGrokHooks,
     codex: installCodexHooks,
+    pi: installPiHooks,
   };
   for (const agent of agents) {
     gitignoreWarning[agent] = installByAgent[agent](repoDir, kalaBin, cfg).gitignoreWarning;
@@ -697,6 +787,7 @@ export function installHooks(
     cursorGitignoreWarning: gitignoreWarning.cursor,
     grokGitignoreWarning: gitignoreWarning.grok,
     codexGitignoreWarning: gitignoreWarning.codex,
+    piGitignoreWarning: gitignoreWarning.pi,
   };
 }
 
@@ -712,6 +803,7 @@ export function uninstallHooks(
     cursor: uninstallCursorHooks,
     grok: uninstallGrokHooks,
     codex: uninstallCodexHooks,
+    pi: uninstallPiHooks,
   };
   for (const agent of agents) {
     if (uninstallByAgent[agent](repoDir)) removed.push(agent);
@@ -734,6 +826,9 @@ export interface HooksStatusReport {
   codexInstalled: boolean;
   codexEvents: string[];
   codexError: string | null;
+  piInstalled: boolean;
+  piEvents: string[];
+  piError: string | null;
   stateExists: boolean;
   stateAgeMs: number | null;
   editsSinceCheckpoint: number;
@@ -832,6 +927,24 @@ export function hooksStatus(repoDir: string, nowMs = Date.now()): HooksStatusRep
     codexError = shortStatusError(e, CODEX_HOOK_REL);
   }
 
+  const piFile = path.join(repoDir, PI_EXTENSION_REL);
+  let piInstalled = false;
+  let piEvents: string[] = [];
+  let piError: string | null = null;
+  try {
+    if (lstatOrNull(piFile)?.isFile()) {
+      const raw = fs.readFileSync(piFile, 'utf8').slice(0, 64 * 1024);
+      if (raw.includes('Managed by kalaga')) {
+        piInstalled = true;
+        for (const ev of ['PostToolUse', 'Stop', 'PreCompact']) {
+          if (raw.includes(`'${ev}'`)) piEvents.push(ev);
+        }
+      }
+    }
+  } catch (e) {
+    piError = shortStatusError(e, PI_EXTENSION_REL);
+  }
+
   const kalaDir = path.join(repoDir, '.kala');
   assertDirSafe(kalaDir, '.kala');
   const stateFile = path.join(kalaDir, 'state.yaml');
@@ -853,6 +966,9 @@ export function hooksStatus(repoDir: string, nowMs = Date.now()): HooksStatusRep
     codexInstalled: codexEvents.length > 0,
     codexEvents,
     codexError,
+    piInstalled,
+    piEvents,
+    piError,
     stateExists: Boolean(stateSt),
     stateAgeMs: stateSt ? Math.max(0, nowMs - stateSt.mtimeMs) : null,
     editsSinceCheckpoint: hookState?.editsSinceCheckpoint ?? 0,
@@ -877,6 +993,7 @@ export function runHooksCli(sub: string | undefined, repoDir: string, flags: { a
     const agents = flags.agents !== undefined ? parseHookAgentsArg(flags.agents) : undefined;
     const res = installHooks(repoDir, { agents });
     console.error(`kalaga: installed hooks for ${res.agents.join(', ')} (bin: ${res.kalaBin})`);
+    if (res.agents.includes('pi')) console.error(`kalaga: note — ${PI_TRUST_HINT}`);
     return;
   }
   if (mode === 'uninstall') {
@@ -912,6 +1029,11 @@ export function runHooksCli(sub: string | undefined, repoDir: string, flags: { a
     console.log(`  cursor: ${cursorDetail}`);
     console.log(`  grok:   ${grokDetail}`);
     console.log(`  codex:  ${codexDetail}`);
+    const piDetail = st.piError
+      ? `error (${st.piError})`
+      : (st.piInstalled ? `installed (${PI_EXTENSION_REL}: ${st.piEvents.join(', ')})` : 'not installed');
+    console.log(`  pi:     ${piDetail}`);
+    if (st.piInstalled) console.log(`  pi trust: ${PI_TRUST_HINT}`);
     if (st.stateExists && st.stateAgeMs !== null) {
       console.log(`  checkpoint: ${formatAge(st.stateAgeMs)} · edits since checkpoint: ${st.editsSinceCheckpoint}${st.lastNudgeAt ? ` · last nudge: ${st.lastNudgeAt}` : ''}`);
     } else {

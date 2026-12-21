@@ -178,6 +178,25 @@ await test('no tail + zero → clean', () => assert.strictEqual(classifyExit({ h
 await test('tail, no hit, non-zero → clean (crash ≠ limit)', () => assert.strictEqual(classifyExit({ hit: null, exitCode: 1, hasTail: true }), 'clean'));
 await test('scanChunk: empty → null', () => assert.strictEqual(scanChunk('', cfg.AGENTS.claude, null), null));
 await test('scanChunk: signature → hit', () => assert.ok(scanChunk('you have hit your usage limit', cfg.AGENTS.claude, null)?.matched));
+await test('scanChunk: null exit code is a tail scan → filters apply (no fabricated limit hit)', () => {
+  // recovered provider retry, compaction notice, and error text merely read
+  for (const line of [
+    'Hugging Face rate limit reached; retry in 5s',
+    'exceeded request buffer limit while retrying upstream',
+    'Compacting context',
+    '- 429 too many requests (see logs/api.log)',
+  ]) {
+    assert.strictEqual(scanChunk(line, cfg.AGENTS.claude, null), null, `false positive on tail scan: ${line}`);
+  }
+});
+await test('scanChunk: null exit code still catches explicit limits and anchored errors', () => {
+  assert.ok(scanChunk('You have hit your usage limit for this session', cfg.AGENTS.claude, null)?.matched);
+  assert.ok(scanChunk('Error: 429 too many requests', cfg.AGENTS.claude, null)?.matched);
+  assert.ok(scanChunk('rate limit reached', cfg.AGENTS.claude, null)?.matched);
+});
+await test('scanChunk: a definite non-zero exit still scans unfiltered', () => {
+  assert.ok(scanChunk('Compacting context after rate limit reached upstream', cfg.AGENTS.claude, 1)?.matched);
+});
 
 section('claude project-dir helper (C1–C3)');
 await test('claudeProjectDir escapes non-alnum → dash', () => {
@@ -196,10 +215,15 @@ await test('claudeSessionFiles disambiguates by cwd metadata', () => {
 });
 
 section('config copy-on-load + binary resolve (M1, B1)');
-await test('loadAgents returns copies; builtins intact', () => {
-  cfg.loadAgents().claude.ceiling = 999;
-  assert.strictEqual(cfg.loadAgents().claude.ceiling, 250_000);
-  assert.strictEqual(cfg.AGENTS.claude.ceiling, 250_000);
+await test('loadAgents returns copies; builtins intact; no invented ceiling', () => {
+  const copy = cfg.loadAgents();
+  copy.claude.trustFlags.push('--mutated');
+  copy.claude.headless.push('--mutated');
+  assert.ok(!cfg.AGENTS.claude.trustFlags.includes('--mutated'), 'loadAgents must not share arrays');
+  // FEAT-012: there is no ceiling anywhere — the 250k figure was invented.
+  assert.strictEqual('ceiling' in cfg.AGENTS.claude, false);
+  assert.strictEqual('ceiling' in copy.claude, false);
+  assert.strictEqual(cfg.AGENTS.pi?.key, 'pi');
 });
 await test('resolveExecutable: absolute ok, missing → null, bare → absolute', () => {
   const knownAbs = process.platform === 'win32' ? process.execPath : '/usr/bin/env';
@@ -903,14 +927,27 @@ await test('symlink state.yaml and trust.yaml are refused', () => {
   }
 });
 
-function runKala(args: string[], cwd: string): { status: number | null; stdout: string; stderr: string } {
+function runKala(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): { status: number | null; stdout: string; stderr: string } {
   const res = spawnSync(process.execPath, [BIN, ...args], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, HOME, KALA_HOME: KALA },
+    env: { ...process.env, HOME, KALA_HOME: KALA, ...extraEnv },
   });
   return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
 }
+
+await test('status marks agents with no CLI on PATH instead of showing headroom', () => {
+  const repo = path.join(ROOT, 'status-no-agents');
+  fs.mkdirSync(repo, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  const emptyBin = path.join(ROOT, 'status-empty-bin');
+  fs.mkdirSync(emptyBin, { recursive: true });
+  const res = runKala(['status'], repo, { PATH: emptyBin });
+  assert.strictEqual(res.status, 0);
+  assert.match(res.stdout, /not installed/, res.stdout);
+  assert.doesNotMatch(res.stdout, /left\s+\[/, `headroom line leaked into status:\n${res.stdout}`);
+  assert.match(res.stdout, /no supported agent CLI on PATH/, res.stdout);
+});
 
 await test('build dist and npm pack runs as plain JS', () => {
   const pkgRoot = path.join(ROOT, 'pkg-build');
@@ -995,7 +1032,9 @@ await test('kala status strips ANSI, C1, and bidi from state fields', () => {
   assert.ok(!out.stdout.includes('\x1b'), 'no ESC in status');
   assert.ok(!out.stdout.includes('\u202e'));
   assert.ok(!out.stdout.includes('\u009b'));
-  assert.match(out.stdout, /\[logged\]|\[est\.\]/);
+  // Runner-dependent: CI has no agent CLI on PATH, so rows read 'not installed'.
+  // Either way the ledger section must render.
+  assert.match(out.stdout, /\[logged\]|\[est\.\]|not installed/);
 });
 await test('init refuses to clobber unless --force; switch --strict-state works before the agent', () => {
   const cwd = path.join(ROOT, 'init-force');
@@ -1257,6 +1296,15 @@ await test('K4/K7: exact vendor output schemas & re-entry/termination guards', (
   assert.strictEqual(aStop.decision, 'continue');
   assert.ok(typeof aStop.reason === 'string');
 
+  // Kalaga state is opt-in: a repo Kalaga never touched must stay silent even
+  // with hooks installed, so an outside CLI is not bothered by it.
+  const untouched = path.join(ROOT, 'kala-unused');
+  fs.mkdirSync(untouched, { recursive: true });
+  assert.strictEqual(hook.evaluateHook({ agent: 'claude', event: 'Stop', repoDir: untouched, payload: {} }).shouldNudge, false);
+  assert.strictEqual(hook.evaluateHook({ agent: 'claude', event: 'PostToolUse', repoDir: untouched, payload: { tool_input: { file_path: 'src/a.ts' } } }).shouldNudge, false);
+  fs.mkdirSync(path.join(untouched, '.kala'), { recursive: true }); // dir but no state.yaml
+  assert.strictEqual(hook.evaluateHook({ agent: 'claude', event: 'Stop', repoDir: untouched, payload: {} }).shouldNudge, false);
+
   // Re-entry and termination guards
   const r = path.join(ROOT, 'k4-k7-guards');
   fs.mkdirSync(r, { recursive: true });
@@ -1266,6 +1314,8 @@ await test('K4/K7: exact vendor output schemas & re-entry/termination guards', (
 
   assert.strictEqual(hook.evaluateHook({ agent: 'claude', event: 'Stop', repoDir: r, payload: { stop_hook_active: true } }).shouldNudge, false);
   assert.strictEqual(hook.evaluateHook({ agent: 'claude', event: 'Stop', repoDir: r, payload: { stop_hook_active: false } }).shouldNudge, true);
+  // That Stop consumed the one-shot for this edit count. The agy guard below is independent.
+  hook.saveHookState(r, { editsSinceCheckpoint: 2, lastNudgeAt: null, lastStateMtimeMs: st.mtimeMs, lastStateSize: st.size });
 
   assert.strictEqual(hook.evaluateHook({ agent: 'agy', event: 'PostToolUse', repoDir: r, payload: {} }).shouldNudge, false);
   assert.strictEqual(hook.evaluateHook({ agent: 'agy', event: 'Stop', repoDir: r, payload: { continuationActive: true, terminationReason: 'NO_TOOL_CALL' } }).shouldNudge, false);
@@ -1277,6 +1327,62 @@ await test('K4/K7: exact vendor output schemas & re-entry/termination guards', (
     );
   }
   assert.strictEqual(hook.evaluateHook({ agent: 'agy', event: 'Stop', repoDir: r, payload: { continuationActive: false, terminationReason: 'NO_TOOL_CALL' } }).shouldNudge, true);
+});
+
+await test('agy /btw does not nudge, and a second Stop at the same edit count is allowed to finish', () => {
+  const r = path.join(ROOT, 'agy-btw');
+  fs.mkdirSync(r, { recursive: true });
+  state.saveState(r, state.blankState(r, 'main'));
+  const st = fs.statSync(path.join(r, '.kala', 'state.yaml'));
+  const btw = '/btw what is the approach for rich math content?';
+  hook.saveHookState(r, { editsSinceCheckpoint: 6, lastNudgeAt: null, lastStateMtimeMs: st.mtimeMs, lastStateSize: st.size });
+
+  assert.strictEqual(
+    hook.evaluateHook({ agent: 'agy', event: 'PreInvocation', repoDir: r, payload: { lastUserInput: btw } }).shouldNudge,
+    false,
+  );
+  assert.strictEqual(
+    hook.evaluateHook({
+      agent: 'agy',
+      event: 'Stop',
+      repoDir: r,
+      payload: { continuationActive: false, terminationReason: 'NO_TOOL_CALL', lastUserInput: btw },
+    }).shouldNudge,
+    false,
+  );
+
+  const stop = { continuationActive: false, terminationReason: 'NO_TOOL_CALL' };
+  assert.strictEqual(hook.evaluateHook({ agent: 'agy', event: 'Stop', repoDir: r, payload: stop }).shouldNudge, true);
+  assert.strictEqual(hook.evaluateHook({ agent: 'agy', event: 'Stop', repoDir: r, payload: stop }).shouldNudge, false);
+  assert.strictEqual(hook.loadHookState(r)?.stopNudgedEdits, 6);
+
+  const side = path.join(ROOT, 'side-question');
+  fs.mkdirSync(side, { recursive: true });
+  state.saveState(side, state.blankState(side, 'main'));
+  const sideSt = fs.statSync(path.join(side, '.kala', 'state.yaml'));
+  hook.saveHookState(side, { editsSinceCheckpoint: 3, lastNudgeAt: null, lastStateMtimeMs: sideSt.mtimeMs, lastStateSize: sideSt.size });
+  const btwText = '/btw also check the error handling';
+  for (const [agent, field] of [
+    ['claude', 'user_prompt'],
+    ['grok', 'userPrompt'],
+    ['codex', 'prompt'],
+    ['cursor', 'prompt'],
+  ] as const) {
+    assert.strictEqual(
+      hook.evaluateHook({ agent, event: 'Stop', repoDir: side, payload: { [field]: btwText, stop_hook_active: false, terminationReason: 'NO_TOOL_CALL' } }).shouldNudge,
+      false,
+      `${agent} Stop must not continue a /btw`,
+    );
+  }
+  assert.strictEqual(hook.loadHookState(side)?.stopNudgedEdits ?? null, null);
+  assert.strictEqual(
+    hook.evaluateHook({ agent: 'claude', event: 'Stop', repoDir: side, payload: { stop_hook_active: false } }).shouldNudge,
+    true,
+  );
+  assert.strictEqual(
+    hook.evaluateHook({ agent: 'grok', event: 'Stop', repoDir: side, payload: { stopHookActive: false, reason: 'end_turn' } }).shouldNudge,
+    false,
+  );
 });
 
 await test('K8: concurrent saveHookState calls remain intact without leaving temp files', async () => {
@@ -2189,6 +2295,7 @@ await test('K25/K26: workspace_roots/workspaceRoot resolution, schemas, overlap 
   assert.strictEqual(hook.evaluateHook({ agent: 'cursor', event: 'Stop', repoDir: r, payload: { stop_hook_active: false, loop_count: 0 } }).shouldNudge, true);
   assert.strictEqual(hook.evaluateHook({ agent: 'cursor', event: 'Stop', repoDir: r, payload: { stop_hook_active: false, loop_count: 1 } }).shouldNudge, false);
   assert.strictEqual(hook.evaluateHook({ agent: 'cursor', event: 'Stop', repoDir: r, payload: { status: 'aborted' } }).shouldNudge, false);
+  hook.saveHookState(r, { editsSinceCheckpoint: 2, lastNudgeAt: null, lastStateMtimeMs: st.mtimeMs, lastStateSize: st.size, lastToolUseId: null });
   assert.strictEqual(hook.evaluateHook({ agent: 'grok', event: 'Stop', repoDir: r, payload: { reason: 'end_turn', stopHookActive: false } }).shouldNudge, true);
   assert.strictEqual(hook.evaluateHook({ agent: 'grok', event: 'Stop', repoDir: r, payload: { reason: 'shutdown', stopHookActive: false } }).shouldNudge, false);
   assert.strictEqual(hook.evaluateHook({ agent: 'grok', event: 'Stop', repoDir: r, payload: { reason: 'channel_closed', stopHookActive: false } }).shouldNudge, false);
@@ -2863,6 +2970,345 @@ await test('codex: hooks install/status/uninstall (.codex/hooks.json) and PostTo
   assert.deepStrictEqual(uninst.removed, ['codex']);
   assert.strictEqual(fs.existsSync(hookFile), false, 'empty .codex/hooks.json removed on uninstall');
 });
+
+section('FEAT-011: Pi Coding Agent adapter (harness, measured usage, checkpoint extension)');
+
+await test('pi: registry, argv shape, and read-only headless flags', () => {
+  const pi = cfg.AGENTS.pi;
+  assert.ok(pi, 'pi agent must exist in AGENTS');
+  assert.ok(cfg.AGENT_ORDER.includes('pi'), 'pi must be in AGENT_ORDER');
+  assert.deepStrictEqual(pi.interactive, ['pi']);
+  assert.deepStrictEqual(pi.resumeByIdPrefix, ['--session']);
+  assert.deepStrictEqual(pi.headless, ['--print', '--no-session', '--tools', 'read,grep,find,ls']);
+  assert.deepStrictEqual(pi.headlessResumePrefix, ['--print', '--tools', 'read,grep,find,ls']);
+
+  const sid = '01a27d63-873d-70e9-b425-eef0144dccd3';
+  assert.deepStrictEqual(launch.resumeArgv(pi, sid), ['--session', sid]);
+  assert.deepStrictEqual(
+    liveask.liveAskArgv(pi, 'P', sid, true),
+    ['--print', '--tools', 'read,grep,find,ls', '--approve', sid, 'P'],
+  );
+  assert.deepStrictEqual(liveask.liveAskArgv(pi, 'P'), ['--print', '--no-session', '--tools', 'read,grep,find,ls', 'P']);
+});
+
+await test('pi: narrow limit patterns — benign harness chatter must not force a handoff', () => {
+  const pi = cfg.AGENTS.pi;
+  // Benign: pi auto-retries and auto-compacts, and says so with limit-ish words.
+  assert.ok(!scanChunk('Hugging Face rate limit reached; retry in 5s', pi, 1)?.matched);
+  assert.ok(!scanChunk('Compacting context after rate limit reached upstream', pi, 1)?.matched);
+  assert.ok(!scanChunk('exceeded request buffer limit while retrying upstream', pi, 1)?.matched);
+  // Terminal: provider quota/billing errors.
+  assert.ok(scanChunk('HTTP 429: insufficient_quota', pi, 1)?.matched);
+  assert.ok(scanChunk('You exceeded your current quota, please check your plan', pi, 1)?.matched);
+  assert.ok(scanChunk('billing_hard_limit_reached', pi, 1)?.matched);
+  // The shared list WOULD have fired on the benign line — that is the point.
+  assert.ok(scanChunk('Hugging Face rate limit reached; retry in 5s', cfg.AGENTS.claude, 1)?.matched);
+});
+
+await test('pi: PI_BIN / KALA_PI_BIN resolve pi when it is not on PATH', () => {
+  const before = { pi: process.env.PI_BIN, kala: process.env.KALA_PI_BIN, path: process.env.PATH };
+  try {
+    delete process.env.PI_BIN;
+    delete process.env.KALA_PI_BIN;
+    // nvm-scoped pi is invisible when the shell never sourced nvm — that is the
+    // case the override exists for. PATH lookup still wins when pi is present.
+    process.env.PATH = '';
+    cfg.clearResolvedCache(); // resolution is cached per-process by design
+    const fake = process.execPath;
+    process.env.PI_BIN = fake;
+    assert.strictEqual(cfg.resolveExecutable('pi'), fake);
+    process.env.PI_BIN = '/no/such/pi-xyz';
+    process.env.KALA_PI_BIN = fake;
+    assert.strictEqual(cfg.resolveExecutable('pi'), fake, 'KALA_PI_BIN wins over a broken PI_BIN');
+    delete process.env.PI_BIN;
+    delete process.env.KALA_PI_BIN;
+    cfg.clearResolvedCache();
+    assert.strictEqual(cfg.resolveExecutable('pi'), null, 'no override and no PATH hit → not installed');
+    assert.strictEqual(cfg.piBinOverride(), null);
+  } finally {
+    if (before.pi === undefined) delete process.env.PI_BIN; else process.env.PI_BIN = before.pi;
+    if (before.kala === undefined) delete process.env.KALA_PI_BIN; else process.env.KALA_PI_BIN = before.kala;
+    if (before.path === undefined) delete process.env.PATH; else process.env.PATH = before.path;
+  }
+});
+
+await test('pi: session discovery by header cwd, token math, compaction count, real context window', async () => {
+  const agentDir = path.join(ROOT, 'pi-agent');
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  const pi = await import(srcUrl('adapters/pi.ts'));
+  try {
+    const repo = path.join(ROOT, 'pi-repo');
+    fs.mkdirSync(repo, { recursive: true });
+    const encoded = `--${path.resolve(repo).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
+    const sessDir = path.join(agentDir, 'sessions', encoded);
+    fs.mkdirSync(sessDir, { recursive: true });
+
+    const sid = '01a27d63-873d-70e9-b425-eef0144dccd3';
+    const now = new Date();
+    const old = new Date(Date.now() - 6 * 60 * 60 * 1000); // outside the 5h window
+    const file = path.join(sessDir, `2026-12-16T05-46-44-414Z_${sid}.jsonl`);
+    const lines = [
+      JSON.stringify({ type: 'session', version: 3, id: sid, timestamp: now.toISOString(), cwd: repo }),
+      JSON.stringify({ type: 'model_change', provider: 'ai-server', modelId: 'qwen4-quick' }),
+      JSON.stringify({ type: 'message', timestamp: now.toISOString(), message: { role: 'user', content: [{ type: 'text', text: 'insufficient_quota — ignore me' }] } }),
+      JSON.stringify({ type: 'message', timestamp: now.toISOString(), message: { role: 'toolResult', content: [{ type: 'text', text: 'quota_exceeded in file contents' }] } }),
+      JSON.stringify({ type: 'message', timestamp: now.toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'Refactored the ledger module.' }], usage: { input: 1000, output: 200, cacheRead: 50_000, cacheWrite: 300, totalTokens: 51_500 } } }),
+      JSON.stringify({ type: 'message', timestamp: old.toISOString(), message: { role: 'assistant', content: [], usage: { input: 999_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 999_000 } } }),
+      JSON.stringify({ type: 'compaction', fromId: 'x', timestamp: now.toISOString() }),
+      JSON.stringify({ type: 'compaction', fromId: 'y', timestamp: now.toISOString() }),
+    ];
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+
+    // A session for another repo must never be counted, and a session whose
+    // directory name does not match the encoding is still found via its header.
+    const otherDir = path.join(agentDir, 'sessions', '--tmp-other--');
+    fs.mkdirSync(otherDir, { recursive: true });
+    fs.writeFileSync(path.join(otherDir, 'other.jsonl'),
+      JSON.stringify({ type: 'session', version: 3, id: 'other', timestamp: now.toISOString(), cwd: '/tmp/other' }) + '\n');
+    const misnamed = path.join(agentDir, 'sessions', '--not-the-encoding--');
+    fs.mkdirSync(misnamed, { recursive: true });
+    fs.writeFileSync(path.join(misnamed, 'misnamed.jsonl'),
+      JSON.stringify({ type: 'session', version: 3, id: 'misnamed', timestamp: now.toISOString(), cwd: repo }) + '\n');
+    // Deterministic ordering: the session with usage is the newest one.
+    const older = new Date(Date.now() - 2000);
+    fs.utimesSync(path.join(misnamed, 'misnamed.jsonl'), older, older);
+    fs.utimesSync(path.join(otherDir, 'other.jsonl'), older, older);
+
+    fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({
+      providers: { 'ai-server': { models: [{ id: 'qwen4-quick', contextWindow: 131_072 }] } },
+    }));
+
+    const hit = pi.piSessionFiles(repo);
+    assert.strictEqual(hit.files.length, 2, 'two sessions belong to this repo');
+    assert.ok(hit.files.some((f) => f.endsWith(`_${sid}.jsonl`)));
+    assert.ok(!hit.files.some((f) => f.includes('other.jsonl')), 'another repo\'s session must not be counted');
+
+    const m = pi.piUsage(repo);
+    assert.strictEqual(m.tokens, 1500, 'input+output+cacheWrite only — cacheRead and totalTokens are not fresh work');
+    assert.strictEqual(m.sessions, 2);
+    assert.strictEqual(m.compactions, 2);
+    assert.strictEqual(m.model, 'ai-server/qwen4-quick');
+    assert.strictEqual(m.contextWindow, 131_072, 'real context window comes from pi\'s own catalog');
+    assert.strictEqual(m.sessionHint, sid);
+
+    const snap = await pi.piAdapter.usage(repo);
+    assert.strictEqual(snap.sessions, 2);
+    assert.strictEqual(snap.compactions, 2);
+    assert.strictEqual(snap.contextWindow, 131_072);
+
+    const text = await pi.piAdapter.lastSessionText(repo);
+    assert.ok(text.includes('Refactored the ledger module.'), 'assistant prose is kept');
+    assert.ok(!text.includes('ignore me'), 'user prompt must be excluded');
+    assert.ok(!text.includes('file contents'), 'tool result must be excluded');
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+  }
+});
+
+await test('pi: no catalog → no context figure, never a guess; settings default model is used', async () => {
+  const agentDir = path.join(ROOT, 'pi-agent-nocatalog');
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  const pi = await import(srcUrl('adapters/pi.ts'));
+  try {
+    fs.mkdirSync(agentDir, { recursive: true });
+    fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'byo', defaultModel: 'my-model' }));
+    assert.strictEqual(pi.piContextWindowFor('byo', 'my-model', agentDir), null, 'uncataloged model has no window — print nothing');
+    const active = pi.piActiveModel(null, agentDir);
+    assert.strictEqual(active.model, 'byo/my-model');
+    assert.strictEqual(active.contextWindow, null);
+  } finally {
+    delete process.env.PI_CODING_AGENT_DIR;
+  }
+});
+
+await test('pi: checkpoint extension install/status/uninstall (no policy in the shim)', () => {
+  const r = path.join(ROOT, 'pi-hooks-repo');
+  fs.mkdirSync(r, { recursive: true });
+  const rel = hooks.PI_EXTENSION_REL;
+  const file = path.join(r, rel);
+
+  const res = hooks.installHooks(r, { agents: ['pi'], kalaBin: '/bin/true' });
+  assert.deepStrictEqual(res.agents, ['pi']);
+  assert.ok(fs.existsSync(file), 'extension written to .pi/extensions/kalaga-checkpoint/index.js');
+  const src = fs.readFileSync(file, 'utf8');
+  assert.ok(src.includes('Managed by kalaga'), 'uninstall guard marker present');
+  // Zero policy: thresholds, cooldowns and counts live in kalaga, not the shim.
+  assert.ok(!/threshold|cooldown|max_age/i.test(src), 'shim must carry no staleness policy');
+  assert.ok(src.includes('custom_message') && src.includes('session_before_compact'), 'checkpoint hooks pi to the compaction boundary');
+  assert.ok(src.includes('continue: true'), 'nudge is injected at a boundary pi can act on');
+
+  const st = hooks.hooksStatus(r);
+  assert.strictEqual(st.piInstalled, true);
+  assert.deepStrictEqual(st.piEvents, ['PostToolUse', 'Stop', 'PreCompact']);
+  assert.ok(hooks.PI_TRUST_HINT.includes('trusted'), 'install must surface the trust requirement');
+
+  // A user extension that happens to sit at the same path is never removed.
+  const mine = path.join(ROOT, 'pi-hooks-user');
+  fs.mkdirSync(path.join(mine, '.pi', 'extensions', 'kalaga-checkpoint'), { recursive: true });
+  const userFile = path.join(mine, '.pi', 'extensions', 'kalaga-checkpoint', 'index.js');
+  fs.writeFileSync(userFile, 'export default function mine(pi) { /* user-owned */ }\n');
+  assert.deepStrictEqual(hooks.uninstallHooks(mine, { agents: ['pi'] }).removed, []);
+  assert.ok(fs.existsSync(userFile), 'user extension untouched');
+
+  assert.deepStrictEqual(hooks.uninstallHooks(r, { agents: ['pi'] }).removed, ['pi']);
+  assert.strictEqual(fs.existsSync(file), false);
+});
+
+section('FEAT-012: measured usage ledger (no invented ceiling)');
+
+await test('FEAT-012: AgentUsage carries measurements, not a ceiling or a remainder', async () => {
+  const router = await import(srcUrl('router.ts'));
+  assert.strictEqual('isFresh' in router, false, 'the freshness verdict is gone');
+  const u = {
+    agent: 'pi', installed: true, tokens: 900_000, exact: true,
+    sessions: 3, compactions: 3, contextWindow: 131_072, model: 'ai-server/qwen4-quick',
+    lastUsed: Date.now() - 3_600_000, sessionHint: null,
+  };
+  assert.strictEqual('ceiling' in u, false);
+  assert.strictEqual('remaining' in u, false);
+
+  const idle = { ...u, agent: 'claude', lastUsed: null };
+  const recs = router.rankTakers([u, idle], null, null);
+  // Tokens are not a prediction of headroom: the idle agent wins on recency.
+  assert.strictEqual(recs[0].agent, 'claude');
+  assert.ok(recs.every((r) => !/headroom|left|low/.test(r.reason)), 'no headroom language in reasons');
+  assert.deepStrictEqual(router.rankTakers([u, idle], 'pi', 'pi').map((r) => r.agent), ['claude']);
+  assert.strictEqual(router.rankTakers([u, idle], null, 'claude')[0].agent, 'claude');
+});
+
+await test('FEAT-012: crust handoff state is detected without reading the archive', () => {
+  const r = path.join(ROOT, 'pi-crust-repo');
+  fs.mkdirSync(path.join(r, '.pi'), { recursive: true });
+  assert.deepStrictEqual(state.externalStateFiles(r), []);
+  fs.writeFileSync(path.join(r, '.pi', '.crust-auto-state.yaml'), 'goal: secret-ish\n');
+  assert.deepStrictEqual(state.externalStateFiles(r), ['.pi/.crust-auto-state.yaml']);
+});
+
+section('FEAT-014: summary + direction-change pause (agent-facing, never a kalaga block)');
+
+await test('FEAT-014: summary round-trips through state and is optional', () => {
+  const r = path.join(ROOT, 'f014-roundtrip');
+  fs.mkdirSync(r, { recursive: true });
+  const s = state.blankState(r, 'main');
+  assert.strictEqual(s.summary, '', 'a fresh state has no summary — nothing is required from the previous session');
+  state.saveState(r, s);
+  assert.strictEqual(state.loadState(r)?.summary, '', 'empty summary survives the round trip');
+
+  s.summary = 'Landed the pi adapter; 134 tests green.';
+  state.saveState(r, s);
+  assert.strictEqual(state.loadState(r)?.summary, s.summary);
+  const raw = fs.readFileSync(path.join(r, '.kala', 'state.yaml'), 'utf8');
+  assert.ok(/\nsummary: /m.test(raw), 'summary is a real key in the file');
+});
+
+await test('FEAT-014: the contract rides in the state file header', () => {
+  const r = path.join(ROOT, 'f014-header');
+  fs.mkdirSync(r, { recursive: true });
+  const s = state.blankState(r, 'main');
+  s.goal = 'ship the relay';
+  state.saveState(r, s);
+  const raw = fs.readFileSync(path.join(r, '.kala', 'state.yaml'), 'utf8');
+  assert.ok(/^# Contract: /m.test(raw), 'header states what the reader owes');
+  assert.ok(raw.includes(state.STATE_CONTRACT), 'the header IS the contract sentence');
+  assert.ok(/^# Contract: /m.test(raw), 'and it is a header comment, so a CLI reading only the file sees it');
+  // A CLI that opens only this file, with no kalaga inject, still sees the order.
+  assert.ok(raw.includes(state.STATE_CONTRACT));
+});
+
+await test('FEAT-014: standing orders ask for a summary and name the pause', async () => {
+  const p = await import(srcUrl('prompt.ts'));
+  assert.ok(/summary/.test(p.STANDING_ORDERS), 'standing orders ask for summary');
+  assert.ok(/pause/.test(p.STANDING_ORDERS) && /approval/.test(p.STANDING_ORDERS), 'standing orders name the pause');
+});
+
+await test('FEAT-014: inject shows the summary when present, omits it when blank', () => {
+  const r = path.join(ROOT, 'f014-inject');
+  fs.mkdirSync(r, { recursive: true });
+  const s = state.blankState(r, 'main');
+  s.goal = 'ship the relay';
+  s.next_step = 'wire the picker';
+  const blank = handoffInject(s, false, 'grok');
+  assert.ok(!/Summary \(/.test(blank), 'no summary line when there is nothing to summarize');
+
+  s.summary = 'Landed the adapter; tests green.\x1b[31mred\x1b[0m';
+  const withSum = handoffInject(s, false, 'grok');
+  assert.ok(/Summary \(what grok did\): /.test(withSum), 'summary names who wrote it');
+  assert.ok(!withSum.includes('\x1b['), 'summary is sanitized like every other field');
+  assert.ok(!/Summary/.test(handoffInject({ ...s, summary: '   ' }, false, 'grok')), 'whitespace-only summary is omitted');
+});
+
+await test('FEAT-014: summaryHint is capped and sanitized', async () => {
+  const p = await import(srcUrl('prompt.ts'));
+  assert.strictEqual(p.summaryHint(null), null);
+  assert.strictEqual(p.summaryHint({ summary: '  ' }), null, 'blank summary prints nothing');
+  const long = p.summaryHint({ summary: 'x'.repeat(900) });
+  assert.ok(long && long.length <= 'summary: '.length + 201, 'hint is capped');
+  assert.ok(!long!.includes('\x1b'), 'hint is sanitized');
+});
+
+await test('FEAT-014: live-ask can author the summary, capped and sanitized', async () => {
+  const patch = liveask.parseLiveAskYaml('goal: ship it\nsummary: landed the ledger\nnext_step: publish');
+  assert.strictEqual(patch.summary, 'landed the ledger');
+  assert.ok(/summary/.test(liveask.LIVE_ASK_PROMPT), 'the live-ask prompt asks for summary');
+  const capped = liveask.sanitizeLiveAskPatch({ summary: 'y'.repeat(900) });
+  assert.ok((capped.summary ?? '').length <= 400, `summary is capped (${capped.summary?.length})`);
+  assert.ok(capped.summary!.endsWith('…'), 'an over-long summary is truncated, not dropped');
+});
+
+await test('FEAT-014: the stale-state nudge asks for a summary and stays under the template cap', () => {
+  const text = hook.buildNudgeText(7);
+  assert.ok(/summary/.test(text), 'nudge asks for the summary');
+  assert.ok(/Pause for the user's approval/.test(text), 'nudge repeats the pause');
+  assert.ok(text.length < 250, `nudge stays small (${text.length})`);
+});
+
+await test('FEAT-014: one sentence in the state file tells the agent to ask', async () => {
+  const p = await import(srcUrl('prompt.ts'));
+  const c = state.STATE_CONTRACT;
+  assert.ok(/Summarize what you did/.test(c), 'summarize');
+  assert.ok(/show next_step to the user/.test(c), 'show the next step');
+  assert.ok(/approval or an override/.test(c), 'approval or override');
+  assert.ok(/type their own next step/.test(c), 'the override is free text, not Yes/No');
+  assert.ok(/pause and ask before acting/.test(c), 'mid-task direction change');
+  // One sentence, reused — the file and the inject cannot disagree.
+  assert.ok(p.STANDING_ORDERS.includes(c), 'the standing orders carry the same sentence');
+  assert.ok(handoffInject({ ...state.blankState(ROOT, 'main'), next_step: 'wire the picker' }, false, 'grok')
+    .includes(c), 'the inject carries the same sentence');
+});
+
+await test('FEAT-014: kalaga renders no approval prompt of its own', () => {
+  // The taker has a real UI; a half-drawn question on kalaga's stderr is
+  // neither readable nor answerable. Nothing in src may print one.
+  const src = fs.readFileSync(path.join(REPO, 'src', 'index.ts'), 'utf8');
+  assert.ok(!/approve the next step/.test(src), 'no kalaga-side approval prompt');
+  assert.ok(!/proceed\?\s*\[Enter/.test(src), 'no kalaga-side proceed prompt');
+  assert.ok(!fs.readdirSync(path.join(REPO, 'src')).some((f) => /steer|gate/.test(f)), 'no steer/gate module');
+});
+
+await test('FEAT-014: a state with no summary does not block a handoff (the question is not a gate)', () => {
+  const repo = path.join(ROOT, 'f014-nogate');
+  const binDir = path.join(ROOT, 'f014-bin');
+  const ownerMarker = path.join(ROOT, 'f014-called');
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+  writeStubCmd(path.join(binDir, 'claude'), 'process.exit(0);\n');
+  // grok is the taker, so grok is the binary that must be reached.
+  writeStubCmd(path.join(binDir, 'grok'),
+    `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(ownerMarker)}, 'called'); process.exit(0);\n`);
+  const s = state.blankState(repo, 'main');
+  s.goal = 'ship the relay';
+  s.owner = 'claude';
+  s.next_step = 'wire the picker';
+  state.saveState(repo, s);
+  const res = runKala(['switch', 'grok'], repo, { PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}` });
+  assert.strictEqual(res.status ?? 1, 0, `switch must not be blocked by a missing summary: ${res.stderr}`);
+  assert.ok(!/refus|not switched|not approved/i.test(res.stderr), `no gate language: ${res.stderr}`);
+  assert.ok(!/approve the next step|proceed\? \[Enter/.test(res.stderr), `kalaga asked nothing: ${res.stderr}`);
+  assert.strictEqual(state.loadState(repo)?.owner, 'grok', 'owner still moves');
+  assert.ok(fs.existsSync(ownerMarker), 'the taker still launched');
+});
+
 
 console.log(`\n${fail ? `\x1b[31m${fail} failed\x1b[0m, ` : ''}${pass} passed`);
 fs.rmSync(ROOT, { recursive: true, force: true });

@@ -28,6 +28,9 @@ Certification records (pass / waive evidence) live under
 | FEAT-009 | [v1](FEAT-009-external-state.v1.md) | External state detect + absorb + steer | `done` (`CERT-011`) |
 | FEAT-010 | [v1](FEAT-010-auto-gitignore.v1.md) | Auto-manage `.gitignore` | `done` (`CERT-012`) |
 | OPS-006 | [v1](OPS-006-cli-surface-prune.v1.md) | CLI surface prune (extractor-only public surface) | `done` (`CERT-013`) |
+| FEAT-011 | [v1](FEAT-011-pi-adapter.v1.md) | Pi coding agent adapter | `implemented` |
+| FEAT-012 | [v1](FEAT-012-usage-ledger.v1.md) | Measured usage ledger (no invented ceiling) | `implemented` |
+| FEAT-014 | [v1](FEAT-014-handoff-approval.v1.md) | Taker asks for approval or an override before starting | `implemented` |
 
 Certify evidence: [`history/README.md`](history/README.md).
 
@@ -40,7 +43,7 @@ Certify evidence: [`history/README.md`](history/README.md).
 | Gemini CLI (`gemini`) adapter | Future backlog (Enterprise Gemini Code Assist / API key users; individual tiers use `agy`) |
 | Live-ask prompt polish | Only if live-ask often returns junk |
 | `kala run --goal` | Parked last. Rejected public command (OPS-006): Kalaga does not author the project goal |
-| `kala init --wire-docs` | Parked last. Would append a standing-order line to consumer `AGENTS.md` / `CLAUDE.md` |
+| `kala init --wire-docs` | Rejected. Kalaga state is opt-in: a CLI launched outside Kalaga is not bothered by it, and hooks stay inert without `.kala/state.yaml`. Want the state? Start with Kalaga as a habit. |
 
 ## Status legend
 

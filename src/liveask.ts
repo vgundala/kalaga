@@ -26,9 +26,10 @@ const LIVE_ASK_MAX_STDOUT = 64 * 1024;
 
 export const LIVE_ASK_PROMPT = [
   'Do NOT edit or write any files (including .kala/state.yaml). Reply on stdout with ONLY a YAML block (no markdown fences)',
-  'containing keys: goal, done (list of short bullets), next_step, notes,',
-  'negative_constraints (list). Summarize what was accomplished and the single',
-  'next action. Do not invent files you did not touch.',
+  'containing keys: goal, summary (1-3 lines: what you actually did and left behind),',
+  'done (list of short bullets), next_step, notes, negative_constraints (list).',
+  'Summarize what was accomplished and the single next action. Do not invent',
+  'files you did not touch.',
 ].join(' ');
 
 function lstatOrNull(p: string): fs.Stats | null {
@@ -85,6 +86,8 @@ function mergeListUnique(existing: string[], incoming: string[], cap: number): s
 
 export interface LiveAskPatch {
   goal?: string;
+  /** FEAT-014: the outgoing agent authors its own handoff summary. */
+  summary?: string;
   next_step?: string;
   notes?: string;
   done?: string[];
@@ -161,9 +164,9 @@ export function parseLiveAskYaml(raw: string): LiveAskPatch {
       if (v && v !== '[]') (patch[curKey] ??= []).push(v);
       continue;
     }
-    const kv = t.match(/^(goal|next_step|notes|done|negative_constraints):\s*(.*)$/);
+    const kv = t.match(/^(goal|summary|next_step|notes|done|negative_constraints):\s*(.*)$/);
     if (!kv) { curKey = null; continue; }
-    const key = kv[1] as 'goal' | 'next_step' | 'notes' | 'done' | 'negative_constraints';
+    const key = kv[1] as 'goal' | 'summary' | 'next_step' | 'notes' | 'done' | 'negative_constraints';
     const rest = kv[2].trim();
     const block = isYamlBlockIndicator(rest);
     if (block) {
@@ -175,7 +178,7 @@ export function parseLiveAskYaml(raw: string): LiveAskPatch {
         const items = text.split('\n').map((s) => s.replace(/^-\s*/, '').trim()).filter(Boolean);
         if (items.length) patch[key as 'done' | 'negative_constraints'] = items;
       } else if (text) {
-        patch[key as 'goal' | 'next_step' | 'notes'] = text;
+        patch[key as 'goal' | 'summary' | 'next_step' | 'notes'] = text;
       }
       continue;
     }
@@ -199,7 +202,7 @@ export function parseLiveAskYaml(raw: string): LiveAskPatch {
     curKey = null;
     if (isYamlNull(rest)) continue;
     const v = parseYamlScalar(rest).trim();
-    if (v && !isYamlNull(v)) patch[key] = v;
+    if (v && !isYamlNull(v)) patch[key as 'goal' | 'summary' | 'next_step' | 'notes'] = v;
   }
   return patch;
 }
@@ -260,10 +263,12 @@ export async function liveAskAndMerge(
   console.error(`  kalaga: live-ask (${agent.key}) merged`);
 }
 
-/** Apply the field caps to a parsed patch before it touches state. */
-function sanitizeLiveAskPatch(patch: LiveAskPatch): LiveAskPatch {
+/** Apply the field caps to a parsed patch before it touches state. Exported
+ *  for tests: the caps are the contract, not an implementation detail. */
+export function sanitizeLiveAskPatch(patch: LiveAskPatch): LiveAskPatch {
   const out: LiveAskPatch = {};
   if (patch.goal) out.goal = sanitizeHandoffField(patch.goal, FIELD_MAX.goal);
+  if (patch.summary) out.summary = sanitizeHandoffField(patch.summary, FIELD_MAX.summary);
   if (patch.next_step) out.next_step = sanitizeHandoffField(patch.next_step, FIELD_MAX.next_step);
   if (patch.notes) out.notes = sanitizeHandoffField(patch.notes, FIELD_MAX.notes);
   if (patch.done?.length) out.done = sanitizeHandoffList(patch.done, FIELD_MAX.doneItems, FIELD_MAX.doneItem);

@@ -264,7 +264,6 @@ const config: AgentConfig = {
   headless: ['exec', '--sandbox', 'read-only'],
   resumeByIdPrefix: ['resume'],
   headlessResumePrefix: ['exec', '--sandbox', 'read-only', 'resume'],
-  ceiling: 250_000,
   limitPatterns: [...LIMIT_PATTERNS],
   store: { kind: 'sqlite' },
 };

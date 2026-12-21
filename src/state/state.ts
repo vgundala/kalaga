@@ -9,6 +9,15 @@ import { AGENT_ORDER, stateFile } from '../config.ts';
 import { isValidSessionId } from '../util/sessionid.ts';
 import { consumeIndentedBlock, isYamlBlockIndicator, parseYamlInlineList, parseYamlScalar, renderYamlBlock, toYaml } from '../util/yaml.ts';
 
+/** FEAT-014: the whole feature is one sentence, and it lives in the state file.
+ *  Kalaga does not ask the user anything — the sentence tells the agent to ask,
+ *  in the agent's own UI, and to accept an override. One constant, reused by the
+ *  standing orders, so the file and the inject can never disagree. */
+export const STATE_CONTRACT =
+  'Summarize what you did, show next_step to the user, and ask for approval or '
+  + 'an override — they may type their own next step. If the direction changes '
+  + 'mid-task, pause and ask before acting.';
+
 export interface SessionRecord {
   id: string;        // vendor-native resume token (Claude: uuid, no .jsonl)
   at: string;        // ISO when captured
@@ -16,6 +25,11 @@ export interface SessionRecord {
 
 export interface HandoffState {
   goal: string;
+  /** FEAT-014: what this agent actually did, in its own words. Optional and
+   *  self-authored — kalaga never requires it from the previous session and
+   *  never writes one itself. Shown in `kala status` and the handoff inject
+   *  when present. It is a record, not a goal, and never overwrites `goal`. */
+  summary: string;
   status: 'IN_PROGRESS' | 'COMPLETED' | 'BLOCKED';
   owner: string | null;          // agent key that last owned the work
   branch: string | null;
@@ -35,6 +49,7 @@ export interface HandoffState {
 export function blankState(repoDir: string, branch: string | null): HandoffState {
   return {
     goal: 'not captured yet — tell the coding CLI what you want; Kalaga extracts into this file',
+    summary: '',
     status: 'IN_PROGRESS',
     owner: null,
     branch,
@@ -104,7 +119,7 @@ function parseSessions(raw: string): Record<string, SessionRecord | undefined> {
  *  own files; if the user hand-edits it into something fancy we fall back to
  *  blank state rather than crashing. */
 const SCHEMA_KEYS = new Set([
-  'goal', 'status', 'owner', 'branch', 'updated', 'modified_files',
+  'goal', 'summary', 'status', 'owner', 'branch', 'updated', 'modified_files',
   'negative_constraints', 'done', 'next_step', 'notes', 'sessions',
 ]);
 const LIST_KEYS = new Set(['modified_files', 'negative_constraints', 'done']);
@@ -169,6 +184,11 @@ export function externalStateFiles(repoDir: string): string[] {
   }
   // Fallback for the common convention even when no instruction file names it.
   for (const cand of ['.session_state.yaml', '.session_state.json']) addIfStateFile(cand);
+  // FEAT-011 P8: pi's crust extension archives handoffs to YAML. Detected by
+  // known path only — the archive body is never read (it may hold secrets).
+  if (existsAsFile(path.join(repoDir, '.pi', '.crust-auto-state.yaml'))) {
+    found.add('.pi/.crust-auto-state.yaml');
+  }
   return [...found];
 }
 
@@ -327,6 +347,7 @@ export function loadState(repoDir: string): HandoffState | null {
   const owner = orNull(top.owner);
   return {
     goal: top.goal ?? '',
+    summary: top.summary ?? '',
     status: normalizeStatus(top.status),
     // owner is interpolated into the handoff prompt — only known
     // agent keys are trustworthy; anything else (poisoned state) → null.
@@ -368,8 +389,12 @@ export function saveState(repoDir: string, s: HandoffState): void {
   for (const [k, v] of Object.entries(s.sessions ?? {})) if (v?.id && v?.at) sessions[k] = v;
   let out = `# kalaga handoff state — read this before acting.\n`;
   out += `# written by: ${s._source ?? 'kalaga'} at ${s.updated}\n`;
+  // FEAT-014: the contract rides in the file, so a CLI that opens only this
+  // file (no kalaga inject) still sees what it owes and when to pause.
+  out += `# Contract: ${STATE_CONTRACT}\n`;
   out += toYaml({
     goal: s.goal,
+    summary: s.summary ?? '',
     status: s.status,
     owner: s.owner,
     branch: s.branch,
