@@ -1,4 +1,5 @@
 .kala/
+.pi/
 .e2e-runs/
 node_modules/
 *.log
