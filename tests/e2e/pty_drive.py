@@ -11,6 +11,7 @@ Exit codes:
   0  child exited; transcript + state left for the shell harness to assert
   1  usage / env error
   2  timed out (child killed)
+  6  limit/quota captured but Kalaga did not hand off within --limit-response-secs
 """
 from __future__ import annotations
 
@@ -31,6 +32,40 @@ CSI_RE = re.compile(r"\x1b\[[0-9;?<=>!]*[A-Za-z]|\x1b\].*?(?:\x07|\x1b\\)|\x1b."
 TRUST_SCREEN_BYTES = 4500
 APPROVAL_SCREEN_BYTES = 12000
 HIGHLIGHT_LINE_RE = re.compile(r"^[ \t]*[❯>*]\s*(.+)$", re.MULTILINE)
+
+# Match scripts/stress-phase-helpers.py LIMIT_SNIPPETS (generic vendor limits / quota).
+LIMIT_STRESS_SNIPPETS = (
+    "limit hit",
+    "quota limit",
+    "quota exceeded",
+    "usage limit",
+    "google ai pro quota",
+    "antigravity cli quota",
+    "rate limit reached",
+    "out of quota",
+    "insufficient_quota",
+    "you've reached your",
+    "quota resets",
+)
+
+
+def limit_bail_pending(plain: str) -> bool:
+    """Hard vendor quota UI — not inline warnings while the agent is still working."""
+    if agy_quota_limit_pending(plain):
+        return True
+    t = plain.lower()
+    if "limit hit —" in t or "limit hit -" in t:
+        return True
+    if "usage limit reached" in t and "resets in" in t:
+        return True
+    if "5-hour session limit" in t:
+        return True
+    return False
+
+
+def kalaga_handoff_launch_seen(plain_tail: str) -> bool:
+    t = plain_tail.lower()
+    return "kalaga → launching" in t or "kalaga: launching" in t
 
 
 def strip_ansi(raw: bytes | str) -> str:
@@ -101,6 +136,20 @@ def agy_approval_pending(plain_tail: str) -> bool:
     if "yes, allow creation" in t and "deny creation" in t:
         return True
     return False
+
+
+def codex_startup_gate_pending(plain_tail: str) -> str | None:
+    """Codex prompts before the main TUI (TERM warning, CLI update nag)."""
+    t = plain_tail.lower()
+    if "continue anyway?" in t and ("[y/n]" in t or "y/n" in t):
+        return "continue"
+    if "update to the latest version" in t or "update to latest version" in t:
+        return "decline-update"
+    if "new version" in t and "codex" in t and "update" in t:
+        return "decline-update"
+    if "upgrade codex" in t or "update codex cli" in t:
+        return "decline-update"
+    return None
 
 
 def codex_folder_trust_pending(plain_tail: str) -> bool:
@@ -285,10 +334,32 @@ def main() -> int:
         default="",
         help="Agent key to select from Kalaga's continue/start picker (e.g. grok)",
     )
+    ap.add_argument(
+        "--kala-handoff-on-exit",
+        action="store_true",
+        help="After an agent exits, pick [1] on Kalaga's 'hand off, or stay?' when milestone wait-paths are still missing (do not press Enter/stay).",
+    )
+    ap.add_argument(
+        "--limit-response-secs",
+        type=float,
+        default=0.0,
+        help="After limit/quota text appears, Ctrl+C the agent and fail if Kalaga does not launch a handoff within N seconds.",
+    )
     ap.add_argument("kala_args", nargs=argparse.REMAINDER)
     args = ap.parse_args()
     wait_paths = [os.path.join(args.cwd, p) for p in (args.wait_path or [])]
     ready_since: float | None = None
+
+    def milestone_paths_missing() -> bool:
+        if not wait_paths:
+            return False
+        for p in wait_paths:
+            try:
+                if os.path.getsize(p) <= 0:
+                    return True
+            except OSError:
+                return True
+        return False
     # argparse.REMAINDER keeps a leading "--"; callers may also pass one.
     # Strip every leading "--" so we never invoke bare `kala` (which is doStart).
     kala_args = list(args.kala_args)
@@ -299,12 +370,14 @@ def main() -> int:
         return 1
     print(f"pty_drive: exec node {args.kala} {' '.join(kala_args)}", flush=True)
 
-    os.environ.setdefault("TERM", "xterm-256color")
-    os.environ.setdefault("COLORTERM", "truecolor")
+    os.environ["TERM"] = "xterm-256color"
+    os.environ["COLORTERM"] = "truecolor"
 
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(args.cwd)
+        os.environ["TERM"] = "xterm-256color"
+        os.environ["COLORTERM"] = "truecolor"
         os.execvp("node", ["node", args.kala, *kala_args])
 
     set_winsize(fd)
@@ -319,15 +392,18 @@ def main() -> int:
     pick_done = False
     kala_trust_done = False
     child_code: int | None = None
+    limit_bail_at: float | None = None
+    limit_bail_clicks = 0
+    handoff_menu_acked = False
     trust_clicks = 0
     agy_approve_clicks = 0
-    agy_quota_clicks = 0
     claude_bash_clicks = 0
     grok_folder_clicks = 0
     grok_perm_clicks = 0
     grok_handoff_clicks = 0
     pi_trust_clicks = 0
     codex_trust_clicks = 0
+    codex_gate_clicks = 0
     last_vendor_trust_act = 0.0
 
     def act(label: str, payload: bytes) -> None:
@@ -403,6 +479,53 @@ def main() -> int:
                 continue
 
             tail = recent_plain()
+            menu_tail = recent_plain(2200)
+
+            if kalaga_handoff_launch_seen(tail):
+                handoff_menu_acked = False
+                if limit_bail_at is not None:
+                    print("pty_drive: Kalaga handoff response seen after limit capture", flush=True)
+                    limit_bail_at = None
+
+            if limit_bail_at is not None and args.limit_response_secs > 0 and milestone_paths_missing():
+                if "press ctrl+c again to exit" in tail and limit_bail_clicks < 4:
+                    limit_bail_clicks += 1
+                    act("limit-bail-ctrl-c-again", b"\x03")
+                    continue
+                if time.time() - limit_bail_at > args.limit_response_secs:
+                    print(
+                        "pty_drive: FAIL limit/quota captured; no Kalaga handoff within "
+                        f"{args.limit_response_secs}s",
+                        flush=True,
+                    )
+                    return 6
+
+            # --- Kalaga "hand off, or stay?" — press 1 once, wait for launch (not Enter/stay) ---
+            if (
+                args.kala_handoff_on_exit
+                and milestone_paths_missing()
+                and not handoff_menu_acked
+                and "hand off, or stay" in menu_tail
+                and "[1]" in menu_tail
+                and "staying put" not in menu_tail
+                and "nothing launched" not in menu_tail
+            ):
+                act("kala-handoff-pick-1", b"1")
+                handoff_menu_acked = True
+                kala_trust_done = False
+                if limit_bail_at is None:
+                    limit_bail_at = time.time()
+                    deadline = min(deadline, limit_bail_at + args.limit_response_secs + 120.0)
+                phase = "boot"
+                ready_since = None
+                trust_clicks = 0
+                agy_approve_clicks = 0
+                claude_bash_clicks = 0
+                grok_perm_clicks = 0
+                grok_handoff_clicks = 0
+                pi_trust_clicks = 0
+                codex_trust_clicks = 0
+                continue
 
             # --- Kalaga startup / recover picker ---
             if args.pick_agent and not pick_done and phase == "boot" and (
@@ -422,6 +545,22 @@ def main() -> int:
                 phase = "trust"
                 act("kala-trust-y", b"y")
                 continue
+
+            # --- Codex startup gates (TERM warning, update nag) before trust/TUI ---
+            if codex_gate_clicks < 8 and phase in ("boot", "trust", "ready"):
+                gate_tail = screen_plain(out, APPROVAL_SCREEN_BYTES)
+                gate = codex_startup_gate_pending(gate_tail)
+                if gate == "continue":
+                    codex_gate_clicks += 1
+                    act("codex-continue-y", b"y\r")
+                    continue
+                if gate == "decline-update":
+                    codex_gate_clicks += 1
+                    if "not now" in gate_tail.lower() or "skip" in gate_tail.lower():
+                        act("codex-update-skip-enter", b"\r")
+                    else:
+                        act("codex-update-n", b"n\r")
+                    continue
 
             # --- Codex folder trust (before Claude-style vendor handler — same question text) ---
             if codex_trust_clicks < 12 and phase in ("boot", "trust", "ready"):
@@ -519,25 +658,21 @@ def main() -> int:
                 phase = "working"
                 ready_since = time.time()
 
-            # --- Antigravity quota modal (try Switch model before burning the phase timeout) ---
-            if agy_quota_clicks < 8 and phase in ("boot", "trust", "ready", "working"):
-                quota_tail = screen_plain(out, APPROVAL_SCREEN_BYTES)
-                if agy_quota_limit_pending(quota_tail):
-                    agy_quota_clicks += 1
-                    if agy_quota_clicks >= 3:
-                        act("agy-quota-ctrl-c", b"\x03")
-                        phase = "exiting"
-                        continue
-                    switch_hl = re.search(
-                        r"^[ \t]*[❯>*]\s*switch model",
-                        quota_tail,
-                        re.MULTILINE | re.IGNORECASE,
+            # --- Vendor limit/quota in the TUI: stop the agent; Kalaga should hand off ---
+            if (
+                limit_bail_at is None
+                and args.limit_response_secs > 0
+                and phase in ("boot", "trust", "ready", "working", "exiting")
+            ):
+                lim_tail = screen_plain(out, APPROVAL_SCREEN_BYTES)
+                if limit_bail_pending(lim_tail):
+                    act("limit-bail-ctrl-c", b"\x03")
+                    limit_bail_clicks += 1
+                    phase = "exiting"
+                    print(
+                        "pty_drive: limit/quota modal — Ctrl+C agent until Kalaga handoff menu",
+                        flush=True,
                     )
-                    if switch_hl:
-                        act("agy-quota-switch-enter", b"\r")
-                    else:
-                        # Default highlight is usually "Upgrade…"; third row is Switch model.
-                        act("agy-quota-select-switch-model", b"\x1b[B\x1b[B\r")
                     continue
 
             # --- Antigravity (agy) write/run approval ("needs you") ---
@@ -637,14 +772,16 @@ def main() -> int:
 
             if phase == "exiting":
                 if any(x in tail for x in ("stay / back", "hand off, or stay", "nothing launched", "staying put")):
-                    phase = "stay"
-                    act("kala-stay-enter", b"\r")
-                    continue
+                    if not (args.kala_handoff_on_exit and milestone_paths_missing() and "hand off, or stay" in tail):
+                        phase = "stay"
+                        act("kala-stay-enter", b"\r")
+                        continue
                 if "continue on" in tail or "start with" in tail:
-                    phase = "stay"
-                    act("kala-stay-enter", b"\r")
-                    continue
-                if now - last_action > 12:
+                    if not (args.kala_handoff_on_exit and milestone_paths_missing()):
+                        phase = "stay"
+                        act("kala-stay-enter", b"\r")
+                        continue
+                if now - last_action > 12 and not args.kala_handoff_on_exit:
                     # Ctrl+C, Ctrl+U, /quit, and Ctrl+Q (Grok quit) as fallback
                     act("agent-ctrl-c", b"\x03\x15")
                     time.sleep(0.4)

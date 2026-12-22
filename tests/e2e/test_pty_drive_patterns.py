@@ -90,6 +90,16 @@ not now
         self.assertTrue(mod.agy_quota_limit_pending(self.QUOTA))
 
 
+class CodexGates(unittest.TestCase):
+    def test_continue_anyway(self) -> None:
+        t = "WARNING: TERM is set to dumb. Continue anyway? [y/N]:"
+        self.assertEqual(mod.codex_startup_gate_pending(t), "continue")
+
+    def test_update_nag(self) -> None:
+        t = "A new version of Codex is available. Update to the latest version? [Y/n]"
+        self.assertEqual(mod.codex_startup_gate_pending(t), "decline-update")
+
+
 class CodexTrust(unittest.TestCase):
     CODEX = """
 >_ openai codex (v0.172.0) /tmp/kala-ledgerlite-abc

@@ -32,6 +32,8 @@ fi
 mkdir -p "$PROJECT" "$CAP" "$KALA_HOME"
 
 # Override roster when a vendor is quota-blocked, e.g. STRESS_AGENTS_CSV=claude,grok,codex,pi
+# Skip re-trying agents already marked limit-tired in .kala/state.yaml (set STRESS_RETRY_LIMIT_AGENTS=1 to retry).
+# Pre-mark limit-dead agents: STRESS_SEED_LIMIT_AGENTS=claude,grok (comma keys, any agent)
 STRESS_AGENTS_CSV="${STRESS_AGENTS_CSV:-$(node "$KALA_REPO/scripts/stress-installed-agents.mjs")}"
 IFS=',' read -ra STRESS_AGENTS <<< "$STRESS_AGENTS_CSV"
 WIN_M1="" WIN_M2="" WIN_M3="" WIN_M4="" WIN_M5=""
@@ -192,12 +194,16 @@ snapshot() {
 }
 
 kala_launch_cmd() {
-  local agent="$1"
-  if [[ -f .kala/state.yaml ]] && grep -qE '^owner:[[:space:]]+[a-z]' .kala/state.yaml; then
-    printf 'switch %s' "$agent"
-  else
-    printf 'run %s' "$agent"
-  fi
+  local agent="$1" mode
+  mode="$(python3 - <<'PY'
+import re, pathlib
+text = pathlib.Path(".kala/state.yaml").read_text(encoding="utf-8") if pathlib.Path(".kala/state.yaml").is_file() else ""
+m = re.search(r"(?m)^owner:\s*['\"]?([a-z][a-z0-9_-]*)['\"]?\s*$", text)
+own = (m.group(1) if m else "") or ""
+print("switch" if own in ("agy", "claude", "grok", "codex", "pi", "cursor") else "run")
+PY
+)"
+  printf '%s %s' "$mode" "$agent"
 }
 
 agent_extra_wait() {
@@ -205,9 +211,34 @@ agent_extra_wait() {
   local base="$2"
   case "$agent" in
     codex|grok) printf '%s --post-path-grace-secs 180' "$base" ;;
-    pi) printf '--agent-exit /quit %s' "$base" ;;
+    pi) printf '%s --agent-exit /quit' "$base" ;;
     *) printf '%s' "$base" ;;
   esac
+}
+
+stress_record_limit() {
+  local agent="$1" note="$2"
+  STRESS_PROJECT="$PROJECT" STRESS_LIMIT_AGENT="$agent" STRESS_LIMIT_NOTE="$note" \
+    node --experimental-strip-types --input-type=module <<EOF
+import { loadState, saveState } from '${KALA_REPO}/src/state/state.ts';
+const repo = process.env.STRESS_PROJECT;
+const agent = process.env.STRESS_LIMIT_AGENT ?? '';
+const note = process.env.STRESS_LIMIT_NOTE ?? '';
+const s = loadState(repo);
+if (!s || !agent) process.exit(0);
+const line = \`\${agent} limit hit: \${note}\`;
+const negs = s.negative_constraints ?? [];
+if (!negs.some((x) => String(x).toLowerCase().includes(\`\${agent} limit hit\`))) {
+  s.negative_constraints = [...negs, line];
+  saveState(repo, s);
+}
+EOF
+}
+
+stress_skip_limit_tired() {
+  local agent="$1"
+  [[ "${STRESS_RETRY_LIMIT_AGENTS:-0}" == 1 ]] && return 1
+  python3 "$HELPERS" limit-tired "$PROJECT" "$agent" | grep -qx yes
 }
 
 # Try agents until milestone paths exist (stress-harness failover only; not product kala relay).
@@ -234,6 +265,10 @@ run_milestone_failover() {
   rotated_csv="$(node "$KALA_REPO/scripts/stress-agent-rotate.mjs" "$PROJECT" "$STRESS_AGENTS_CSV" "$rotate_idx")"
   IFS=',' read -ra try_agents <<< "$rotated_csv"
   for agent in "${try_agents[@]}"; do
+    if stress_skip_limit_tired "$agent"; then
+      echo "kalaga stress: ${ms_key} → skip ${agent} (limit/quota already in .kala/state.yaml)"
+      continue
+    fi
     try=$((try + 1))
     local phase kala_cmd wait_flags desc
     phase="$(printf '%02d-%s-try%d-%s' "$phase_no" "$ms_key" "$try" "$agent")"
@@ -243,7 +278,7 @@ run_milestone_failover() {
     desc="${ms_label} via ${agent} (attempt ${try}/${#try_agents[@]})"
     echo "kalaga stress: ${ms_key} → kala ${kala_cmd} (rotated roster: ${rotated_csv})"
     run_phase "$phase" "$kala_cmd" "$wait_flags" "$desc" "$timeout" 0
-    ec=$?
+    ec="$(cat "$CAP/$phase/pty.exit" 2>/dev/null || echo 1)"
     if python3 "$HELPERS" paths-ok "$PROJECT" "${rel_paths[@]}"; then
       stress_set_winner "$ms_key" "$agent"
       LAST_PHASE_ID="$phase"
@@ -251,7 +286,13 @@ run_milestone_failover() {
       return 0
     fi
     if python3 "$HELPERS" limitish "$CAP/$phase"; then
-      reason="quota/limit in capture"
+      limit_note="$(python3 "$HELPERS" extract-limit-note "$CAP/$phase")"
+      stress_record_limit "$agent" "$limit_note"
+      if ! python3 "$HELPERS" handoff-response "$CAP/$phase" | grep -qx yes; then
+        reason="limit captured; no Kalaga handoff response (${limit_note})"
+      else
+        reason="limit captured; handoff responded but milestone artifacts missing (${limit_note})"
+      fi
     else
       reason="pty exit=${ec}, artifacts missing"
     fi
@@ -276,13 +317,17 @@ run_recover_failover() {
   rotated_csv="$(node "$KALA_REPO/scripts/stress-agent-rotate.mjs" "$PROJECT" "$STRESS_AGENTS_CSV" "$ms_idx")"
   IFS=',' read -ra try_agents <<< "$rotated_csv"
   for agent in "${try_agents[@]}"; do
+    if stress_skip_limit_tired "$agent"; then
+      echo "kalaga stress: m3 recover → skip ${agent} (limit/quota already in .kala/state.yaml)"
+      continue
+    fi
     try=$((try + 1))
     local phase wait_flags desc
     phase="$(printf '03-m3-recover-try%d-%s' "$try" "$agent")"
     wait_flags="--pick-agent ${agent} $(agent_extra_wait "$agent" "$wait_core")"
     desc="kala ${recover_base} → ${agent} for Milestone 3"
-    run_phase "$phase" "$recover_base" "$wait_flags" "$desc" "$timeout" 0 || ec=$?
-    ec=$?
+    run_phase "$phase" "$recover_base" "$wait_flags" "$desc" "$timeout" 0
+    ec="$(cat "$CAP/$phase/pty.exit" 2>/dev/null || echo 1)"
     if python3 "$HELPERS" paths-ok "$PROJECT" "${rel_paths[@]}"; then
       stress_set_winner m3 "$agent"
       LAST_PHASE_ID="$phase"
@@ -316,6 +361,8 @@ run_phase() {
     --min-work-secs 20 \
     --idle-secs 6 \
     --post-path-grace-secs 120 \
+    --kala-handoff-on-exit \
+    --limit-response-secs "${STRESS_LIMIT_RESPONSE_SECS:-90}" \
     --log "$CAP/$phase/pty.log" \
     $wait_flags \
     -- $kala_cmd \
@@ -363,7 +410,8 @@ PY
     echo "  -> seam events:"
     sed -n '1,12p' "$CAP/$phase/seam-events.txt" | sed 's/^/     /'
   fi
-  return "$ec"
+  echo "$ec" >"$CAP/$phase/pty.exit"
+  return 0
 }
 
 abort_if_phase_failed() {
@@ -389,6 +437,9 @@ s.negative_constraints = [
   'Do not add any npm dependencies; use Node >= 24 built-ins only',
   'Do not implement future milestones early; stop after updating .kala/state.yaml for the next agent',
 ];
+for (const a of (process.env.STRESS_SEED_LIMIT_AGENTS ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+  s.negative_constraints.push(\`\${a} limit hit: pre-seeded for this stress run (STRESS_SEED_LIMIT_AGENTS)\`);
+}
 saveState(repo, s);
 EOF
 
