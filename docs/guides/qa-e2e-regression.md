@@ -87,5 +87,5 @@ Artifacts per run:
 - Procedure (test IDs): [qa-approach.md](qa-approach.md)
 - Execution checklist: [qa-checklist.md](qa-checklist.md)
 - Latest log: [qa-results.md](qa-results.md)
-- Driver: `scripts/qa-e2e-regression.sh`
+- Driver: `tests/e2e/qa-e2e-regression.sh`
 - PTY helper: `tests/e2e/pty_drive.py`
