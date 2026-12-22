@@ -1,8 +1,8 @@
 import type { VendorHookAdapter } from './types.ts';
 
-/** Project-local pi extension. Pi auto-discovers `.pi/extensions/<name>/*.js`
- *  one level deep, but loads it only after the project is trusted. */
-export const PI_EXTENSION_REL = '.pi/extensions/kalaga-checkpoint/index.js';
+/** Project-local Pi extension (hooks shim, not a Crust extension).
+ *  Pi auto-discovers `.pi/extensions/<name>/*.js` one level deep after project trust. */
+export const PI_EXTENSION_REL = '.pi/extensions/kalaga-checkpoint-hook/index.js';
 
 /** pi has no hooks.json and no stop_hook_active re-entry flag; kalaga's own
  *  edit-count gate (stopNudgedEdits) is what keeps a Stop from looping. */

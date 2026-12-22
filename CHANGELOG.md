@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.5.1 — 2026-12-22
+
+- **Codex interactive launch** no longer passes `--trust` on `codex <prompt>` / resume (exec-only flag); headless live-ask still uses `--trust` under `codex exec`.
+- **`kala run` trust resolution** fixed — interactive runs now call `resolveTrust` before spawn (avoids `trust is not defined`).
+- **Pi checkpoint extension** installs at `.pi/extensions/kalaga-checkpoint-hook/index.js`; install/uninstall remove legacy managed paths under `.pi/extensions/`.
+- **`rankTakers`** can deprioritize agents with `"<agent> limit hit:"` in `negative_constraints` when callers pass handoff state (optional fourth argument).
+- **LedgerLite live stress** (scripts only): milestone failover across installed CLIs, PTY trust/quota handling, `stress-meta.json`; Phase 02b Claude JSONL limit inject is **off by default** (`STRESS_CLAUDE_LIMIT_INJECT=1` to enable); recover uses `--assume-limit` when 02b is skipped.
+
 ## 0.9.4 — 2026-12-16
 
 - **The taker asks before it starts** (`FEAT-014`). One sentence now rides in the header of `.kala/state.yaml`: *"Summarize what you did, show next_step to the user, and ask for approval or an override — they may type their own next step. If the direction changes mid-task, pause and ask before acting."* The **agent** asks you, in its own UI — Kalaga renders no prompt of its own, and a state with no summary hands off exactly as before. `summary` is a new optional field the outgoing agent fills in with what it actually did; it shows in the inject and `kala status` when present, and Kalaga never authors one.

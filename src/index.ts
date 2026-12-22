@@ -352,6 +352,7 @@ async function doRun(agentKey: string): Promise<void> {
   const prompt = cold
     ? (existed ? `${STANDING_ORDERS}${external.length ? ` ${externalStateInjectLine(external)}` : ''}` : null)
     : handoffInject(owned, injectRichPrompt(), fromOwner, external);
+  const trust = await resolveTrust(agent);
   const exitCode = await runAgent(agent, repoDir, prompt, trust);
   await afterExit(agent.key, exitCode, 0);
 }

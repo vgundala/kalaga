@@ -110,15 +110,15 @@ run_phase "01-agy-scaffold" "run agy" \
 node "$KALA_BIN" state next "Implement daylog: bin/daylog should support \`add <text>\` (append ISO date + text to ./.daylog) and \`list\` (print file). Keep zero deps. Update README with usage. Prove with one add then list. Stop when .daylog exists."
 node "$KALA_BIN" state done "scaffold landed (or attempted) by agy"
 
-# Phase 2 — switch to cursor (captures live-ask + inject during switch)
-run_phase "02-cursor-implement" "switch cursor" \
+# Phase 2 — switch to grok (captures live-ask + inject during switch)
+run_phase "02-grok-implement" "switch grok" \
   "--min-work-secs 45 --wait-path bin/daylog" \
-  "switch → cursor implements add/list" \
+  "switch → grok implements add/list" \
   260
 
 # Prefer a content signal: if .daylog missing, still advance — next agent picks up
 node "$KALA_BIN" state next "Add clear --help usage, reject empty add, and a tiny test.sh that runs add+list and greps the note. chmod +x test.sh. Stop when test.sh exists."
-node "$KALA_BIN" state done "add/list implementation pass on cursor (or in progress)"
+node "$KALA_BIN" state done "add/list implementation pass on grok (or in progress)"
 
 # Phase 3 — switch to claude
 run_phase "03-claude-polish" "switch claude" \

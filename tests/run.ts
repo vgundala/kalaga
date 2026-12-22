@@ -859,6 +859,10 @@ await test('grok JSON usage deducts cachedReadTokens, honors 5h window, and norm
   assert.strictEqual(grokArgv.at(-2), '-p');
   assert.strictEqual(grokArgv.at(-1), 'SUMMARIZE');
   assert.ok(grokArgv.includes('--reasoning-effort'));
+  assert.ok(!grokArgv.includes('--trust'));
+  const grokTrusted = liveask.liveAskArgv(cfg.AGENTS.grok, 'SUMMARIZE', 'sid-1', true);
+  assert.ok(grokTrusted.includes('--trust'));
+  assert.deepStrictEqual(grokTrusted.slice(0, 3), ['-r', 'sid-1', '--trust']);
 });
 await test('Windows .cmd shim unwraps to node + script', () => {
   const dir = path.join(ROOT, 'shim');
@@ -2789,6 +2793,7 @@ await test('codex: config, resumeArgv, liveAskArgv (headlessResumePrefix), and c
   assert.ok(codex, 'codex agent must exist in AGENTS');
   assert.ok(cfg.AGENT_ORDER.includes('codex'), 'codex must be in AGENT_ORDER');
   assert.deepStrictEqual(codex.interactive, ['codex']);
+  assert.deepStrictEqual(codex.trustFlags, []);
   assert.deepStrictEqual(codex.resumeByIdPrefix, ['resume']);
   assert.deepStrictEqual(codex.headless, ['exec', '--sandbox', 'read-only']);
   assert.deepStrictEqual(codex.headlessResumePrefix, ['exec', '--sandbox', 'read-only', 'resume']);
@@ -2805,6 +2810,7 @@ await test('codex: config, resumeArgv, liveAskArgv (headlessResumePrefix), and c
     liveask.liveAskArgv(codex, 'P', sid, true),
     ['exec', '--sandbox', 'read-only', 'resume', '--trust', sid, 'P'],
   );
+  assert.deepStrictEqual(launch.resumeArgv(codex, sid), ['resume', sid], 'interactive resume must not inject --trust');
   assert.deepStrictEqual(
     liveask.liveAskArgv(codex, 'P', sid, false),
     ['exec', '--sandbox', 'read-only', 'resume', sid, 'P'],
@@ -3129,7 +3135,7 @@ await test('pi: checkpoint extension install/status/uninstall (no policy in the 
 
   const res = hooks.installHooks(r, { agents: ['pi'], kalaBin: '/bin/true' });
   assert.deepStrictEqual(res.agents, ['pi']);
-  assert.ok(fs.existsSync(file), 'extension written to .pi/extensions/kalaga-checkpoint/index.js');
+  assert.ok(fs.existsSync(file), 'extension written to .pi/extensions/kalaga-checkpoint-hook/index.js');
   const src = fs.readFileSync(file, 'utf8');
   assert.ok(src.includes('Managed by kalaga'), 'uninstall guard marker present');
   // Zero policy: thresholds, cooldowns and counts live in kalaga, not the shim.
@@ -3144,8 +3150,8 @@ await test('pi: checkpoint extension install/status/uninstall (no policy in the 
 
   // A user extension that happens to sit at the same path is never removed.
   const mine = path.join(ROOT, 'pi-hooks-user');
-  fs.mkdirSync(path.join(mine, '.pi', 'extensions', 'kalaga-checkpoint'), { recursive: true });
-  const userFile = path.join(mine, '.pi', 'extensions', 'kalaga-checkpoint', 'index.js');
+  fs.mkdirSync(path.join(mine, '.pi', 'extensions', 'kalaga-checkpoint-hook'), { recursive: true });
+  const userFile = path.join(mine, '.pi', 'extensions', 'kalaga-checkpoint-hook', 'index.js');
   fs.writeFileSync(userFile, 'export default function mine(pi) { /* user-owned */ }\n');
   assert.deepStrictEqual(hooks.uninstallHooks(mine, { agents: ['pi'] }).removed, []);
   assert.ok(fs.existsSync(userFile), 'user extension untouched');
@@ -3276,6 +3282,14 @@ await test('FEAT-014: one sentence in the state file tells the agent to ask', as
     .includes(c), 'the inject carries the same sentence');
 });
 
+await test('kala run: doRun resolves trust before runAgent', () => {
+  const src = fs.readFileSync(path.join(REPO, 'src', 'index.ts'), 'utf8');
+  const m = src.match(/async function doRun\(agentKey: string\): Promise<void> \{([\s\S]*?)^\}/m);
+  assert.ok(m, 'doRun present');
+  assert.match(m[1], /const trust = await resolveTrust\(agent\)/, 'resolveTrust before launch');
+  assert.ok(m[1].indexOf('resolveTrust') < m[1].indexOf('runAgent'), 'trust before runAgent');
+});
+
 await test('FEAT-014: kalaga renders no approval prompt of its own', () => {
   // The taker has a real UI; a half-drawn question on kalaga's stderr is
   // neither readable nor answerable. Nothing in src may print one.
@@ -3309,6 +3323,12 @@ await test('FEAT-014: a state with no summary does not block a handoff (the ques
   assert.ok(fs.existsSync(ownerMarker), 'the taker still launched');
 });
 
+section('pty_drive prompt detectors');
+await test('pty_drive pattern regression (trust / grok / pi / codex)', () => {
+  const py = path.join(HERE, 'e2e', 'test_pty_drive_patterns.py');
+  const out = spawnSync('python3', [py], { encoding: 'utf8' });
+  assert.strictEqual(out.status ?? 1, 0, out.stderr || out.stdout);
+});
 
 console.log(`\n${fail ? `\x1b[31m${fail} failed\x1b[0m, ` : ''}${pass} passed`);
 fs.rmSync(ROOT, { recursive: true, force: true });

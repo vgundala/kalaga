@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Kalaga real-world multi-CLI stress test: builds "ledgerlite" (a 4-layer
-# SQLite double-entry bookkeeping, invoicing, CSV export, CLI & HTTP JSON API
-# package) across ALL 4 vendor CLIs, exercising FEAT-004 continuous checkpointing
-# hooks and a simulated Claude limit expiration + `kala recover`:
+# Kalaga real-world multi-CLI stress test: builds "ledgerlite" (4 milestones +
+# verify) across whichever agents are installed on PATH (agy, claude, grok, codex, pi).
+# Discovery: scripts/stress-installed-agents.mjs (priority agy, claude, grok,
+# codex, pi — need at least 3). Hooks install uses the same discovered list.
 #
-#   Phase 1:  kala run agy       (Milestone 1: SQLite schema + double-entry engine)
-#   Phase 2:  kala switch claude (Milestone 2: Invoice lifecycle + aging + CSV)
-#   Phase 2b: Inject realistic Claude 5-hour session-limit error into .jsonl
-#   Phase 3:  kala recover -> cursor (Milestone 3: CLI + HTTP JSON API server)
-#   Phase 4:  kala switch grok   (Milestone 4: Integration tests, bug fixes, README)
+# Each milestone tries agents in rotated order (limit-tired agents last). First
+# launch uses `kala run` when there is no owner; later uses `kala switch`. If an
+# agent hits quota or times out without producing the milestone artifacts, the
+# harness tries the next installed CLI for the same next_step in .kala/state.yaml.
+#   Phase 02b (optional): STRESS_CLAUDE_LIMIT_INJECT=1 injects Claude 5h limit JSONL
+#   for the full recover path. Default skips 02b and uses `kala recover --assume-limit`.
 #
 # ZERO harness state edits after 00-seed: Kalaga's own state.yaml, FEAT-004 hooks,
-# limit recovery, live-ask, modified_files, and handoffInject carry all 4 hops.
+# limit recovery, live-ask, modified_files, and handoffInject carry every hop.
 set -euo pipefail
 
 KALA_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,6 +30,24 @@ if [[ ! -f "$KALA_REPO/src/index.ts" ]]; then
 fi
 
 mkdir -p "$PROJECT" "$CAP" "$KALA_HOME"
+
+# Override roster when a vendor is quota-blocked, e.g. STRESS_AGENTS_CSV=claude,grok,codex,pi
+STRESS_AGENTS_CSV="${STRESS_AGENTS_CSV:-$(node "$KALA_REPO/scripts/stress-installed-agents.mjs")}"
+IFS=',' read -ra STRESS_AGENTS <<< "$STRESS_AGENTS_CSV"
+WIN_M1="" WIN_M2="" WIN_M3="" WIN_M4="" WIN_M5=""
+PHASE_DONE_M1="" PHASE_DONE_M2="" PHASE_DONE_M3="" PHASE_DONE_M4="" PHASE_DONE_M5=""
+LAST_PHASE_ID=""
+LIMIT_RAN=0
+PHASE_02B="skipped"
+CLAUDE_LIMIT_INFO="(default — 02b skipped; recover uses --assume-limit)"
+HELPERS="$KALA_REPO/scripts/stress-phase-helpers.py"
+
+echo "kalaga stress: discovered agents: ${STRESS_AGENTS[*]}"
+
+if [[ "${STRESS_SKIP_PREFLIGHT:-0}" != 1 ]]; then
+  bash "$KALA_REPO/scripts/stress-preflight.sh" "$STRESS_AGENTS_CSV"
+fi
+
 cd "$PROJECT"
 
 if [[ ! -d .git ]]; then
@@ -40,8 +59,8 @@ cat > .gitignore <<'EOF'
 .handoff-capture/
 .agents/hooks.json
 .claude/settings.local.json
-.cursor/
 .grok/
+.pi/
 *.sqlite
 *.sqlite-*
 node_modules/
@@ -56,8 +75,9 @@ hooks:
   timeout_seconds: 5
 EOF
 
-mkdir -p .claude
-cat > .claude/settings.local.json <<'EOF'
+if [[ " ${STRESS_AGENTS[*]} " == *" claude "* ]]; then
+  mkdir -p .claude
+  cat > .claude/settings.local.json <<'EOF'
 {
   "permissions": {
     "allow": [
@@ -74,6 +94,7 @@ cat > .claude/settings.local.json <<'EOF'
   }
 }
 EOF
+fi
 
 cat > SPEC.md <<'EOF'
 # LedgerLite Specification
@@ -170,8 +191,112 @@ snapshot() {
   done < "$dir/tree.txt"
 }
 
+kala_launch_cmd() {
+  local agent="$1"
+  if [[ -f .kala/state.yaml ]] && grep -qE '^owner:[[:space:]]+[a-z]' .kala/state.yaml; then
+    printf 'switch %s' "$agent"
+  else
+    printf 'run %s' "$agent"
+  fi
+}
+
+agent_extra_wait() {
+  local agent="$1"
+  local base="$2"
+  case "$agent" in
+    codex|grok) printf '%s --post-path-grace-secs 180' "$base" ;;
+    pi) printf '--agent-exit /quit %s' "$base" ;;
+    *) printf '%s' "$base" ;;
+  esac
+}
+
+# Try agents until milestone paths exist (stress-harness failover only; not product kala relay).
+stress_set_winner() {
+  case "$1" in
+    m1) WIN_M1="$2"; PHASE_DONE_M1="$LAST_PHASE_ID" ;;
+    m2) WIN_M2="$2"; PHASE_DONE_M2="$LAST_PHASE_ID" ;;
+    m3) WIN_M3="$2"; PHASE_DONE_M3="$LAST_PHASE_ID" ;;
+    m4) WIN_M4="$2"; PHASE_DONE_M4="$LAST_PHASE_ID" ;;
+    m5) WIN_M5="$2"; PHASE_DONE_M5="$LAST_PHASE_ID" ;;
+  esac
+}
+
+run_milestone_failover() {
+  local ms_key="$1" rotate_idx="$2" phase_no="$3" ms_label="$4" timeout="$5"
+  shift 5
+  local -a rel_paths=("$@")
+  local wait_core="--min-work-secs 45 --idle-secs 12"
+  local p
+  for p in "${rel_paths[@]}"; do
+    wait_core+=" --wait-path ${p}"
+  done
+  local rotated_csv try_agents=() agent try=0 ec=1 reason
+  rotated_csv="$(node "$KALA_REPO/scripts/stress-agent-rotate.mjs" "$PROJECT" "$STRESS_AGENTS_CSV" "$rotate_idx")"
+  IFS=',' read -ra try_agents <<< "$rotated_csv"
+  for agent in "${try_agents[@]}"; do
+    try=$((try + 1))
+    local phase kala_cmd wait_flags desc
+    phase="$(printf '%02d-%s-try%d-%s' "$phase_no" "$ms_key" "$try" "$agent")"
+    kala_cmd="$(kala_launch_cmd "$agent")"
+    wait_flags="$(agent_extra_wait "$agent" "$wait_core")"
+    [[ "$ms_key" == "m2" ]] && wait_flags+=" --post-path-grace-secs 150"
+    desc="${ms_label} via ${agent} (attempt ${try}/${#try_agents[@]})"
+    echo "kalaga stress: ${ms_key} → kala ${kala_cmd} (rotated roster: ${rotated_csv})"
+    run_phase "$phase" "$kala_cmd" "$wait_flags" "$desc" "$timeout" 0
+    ec=$?
+    if python3 "$HELPERS" paths-ok "$PROJECT" "${rel_paths[@]}"; then
+      stress_set_winner "$ms_key" "$agent"
+      LAST_PHASE_ID="$phase"
+      echo "  -> milestone ${ms_key} completed by ${agent}"
+      return 0
+    fi
+    if python3 "$HELPERS" limitish "$CAP/$phase"; then
+      reason="quota/limit in capture"
+    else
+      reason="pty exit=${ec}, artifacts missing"
+    fi
+    echo "  -> ${agent} did not finish ${ms_key} (${reason}); failing over"
+  done
+  PHASE_FAILS=$((PHASE_FAILS + 1))
+  echo "ERROR: milestone ${ms_key} exhausted roster: ${STRESS_AGENTS_CSV}" >&2
+  return 1
+}
+
+run_recover_failover() {
+  local ms_idx=2 timeout="$1"
+  shift
+  local -a rel_paths=("$@")
+  local wait_core="--min-work-secs 45 --idle-secs 12"
+  local p
+  for p in "${rel_paths[@]}"; do
+    wait_core+=" --wait-path ${p}"
+  done
+  local recover_base="$RECOVER_KALA"
+  local rotated_csv try_agents=() agent try=0 ec=1
+  rotated_csv="$(node "$KALA_REPO/scripts/stress-agent-rotate.mjs" "$PROJECT" "$STRESS_AGENTS_CSV" "$ms_idx")"
+  IFS=',' read -ra try_agents <<< "$rotated_csv"
+  for agent in "${try_agents[@]}"; do
+    try=$((try + 1))
+    local phase wait_flags desc
+    phase="$(printf '03-m3-recover-try%d-%s' "$try" "$agent")"
+    wait_flags="--pick-agent ${agent} $(agent_extra_wait "$agent" "$wait_core")"
+    desc="kala ${recover_base} → ${agent} for Milestone 3"
+    run_phase "$phase" "$recover_base" "$wait_flags" "$desc" "$timeout" 0 || ec=$?
+    ec=$?
+    if python3 "$HELPERS" paths-ok "$PROJECT" "${rel_paths[@]}"; then
+      stress_set_winner m3 "$agent"
+      LAST_PHASE_ID="$phase"
+      echo "  -> milestone m3 (recover) completed by ${agent}"
+      return 0
+    fi
+    echo "  -> recover→${agent} failed (pty exit=${ec}); failing over"
+  done
+  PHASE_FAILS=$((PHASE_FAILS + 1))
+  return 1
+}
+
 run_phase() {
-  local phase="$1" kala_cmd="$2" wait_flags="$3" desc="$4" timeout="${5:-300}"
+  local phase="$1" kala_cmd="$2" wait_flags="$3" desc="$4" timeout="${5:-300}" count_fail="${6:-1}"
   echo
   echo "================================================================"
   echo "PHASE $phase — $desc"
@@ -190,13 +315,14 @@ run_phase() {
     --timeout "$timeout" \
     --min-work-secs 20 \
     --idle-secs 6 \
+    --post-path-grace-secs 120 \
     --log "$CAP/$phase/pty.log" \
     $wait_flags \
     -- $kala_cmd \
     >"$CAP/$phase/pty.stdout" 2>"$CAP/$phase/pty.stderr"
   ec=$?
   set -e
-  if [[ "$ec" -ne 0 ]]; then
+  if [[ "$ec" -ne 0 && "$count_fail" == 1 ]]; then
     PHASE_FAILS=$((PHASE_FAILS + 1))
   fi
   t1="$(date +%s)"
@@ -237,10 +363,18 @@ PY
     echo "  -> seam events:"
     sed -n '1,12p' "$CAP/$phase/seam-events.txt" | sed 's/^/     /'
   fi
+  return "$ec"
+}
+
+abort_if_phase_failed() {
+  if [[ "$PHASE_FAILS" -gt 0 ]]; then
+    echo "STRESS ABORT: a prior phase failed (phase_fails=$PHASE_FAILS) — fix Kalaga before spending more agent quota" >&2
+    exit 1
+  fi
 }
 
 # ---------------- SEED ONCE + INSTALL FEAT-004 HOOKS ----------------
-node "$KALA_BIN" init
+node "$KALA_BIN" init --no-hooks
 # OPS-006: public `kala state` is gone. Seed .kala/state.yaml directly.
 # Quotes, colons, single quotes, and backticks stay in notes to stress YAML round-tripping.
 node --experimental-strip-types --input-type=module <<EOF
@@ -258,38 +392,34 @@ s.negative_constraints = [
 saveState(repo, s);
 EOF
 
-node "$KALA_BIN" hooks install
+node "$KALA_BIN" hooks install --agents "$STRESS_AGENTS_CSV"
 HOOKS_STATUS_INIT="$(node "$KALA_BIN" hooks status)"
 echo "$HOOKS_STATUS_INIT"
-[[ "$HOOKS_STATUS_INIT" == *"claude: installed"* ]] || { echo "ERROR: claude hook not installed"; exit 1; }
-[[ "$HOOKS_STATUS_INIT" == *"agy:    installed"* ]] || { echo "ERROR: agy hook not installed"; exit 1; }
-if command -v cursor-agent >/dev/null 2>&1; then
-  printf '%s\n' "$HOOKS_STATUS_INIT" | grep -Eq '^[[:space:]]*cursor:[[:space:]]+installed' || { echo "ERROR: cursor hook not installed"; exit 1; }
-fi
-if command -v grok >/dev/null 2>&1; then
-  printf '%s\n' "$HOOKS_STATUS_INIT" | grep -Eq '^[[:space:]]*grok:[[:space:]]+installed' || { echo "ERROR: grok hook not installed"; exit 1; }
-fi
+for a in "${STRESS_AGENTS[@]}"; do
+  printf '%s\n' "$HOOKS_STATUS_INIT" | grep -Eq "^[[:space:]]*${a}:[[:space:]]+installed" \
+    || { echo "ERROR: ${a} hook not installed"; exit 1; }
+done
 
 snapshot "00-seed" "initial seed + FEAT-004 hooks installed (harness will NOT touch kala state again)"
 
-# Phase 1: agy builds Milestone 1 (with FEAT-004 hooks)
-run_phase "01-agy-m1" "run agy" \
-  "--wait-path package.json --wait-path src/db.js --wait-path src/ledger.js" \
-  "Milestone 1 on agy (SQLite schema + double-entry core)" \
-  280
+run_milestone_failover m1 0 1 \
+  "Milestone 1 (SQLite schema + double-entry core)" 600 \
+  package.json src/db.js src/ledger.js
+abort_if_phase_failed
 
-# Phase 2: switch to claude for Milestone 2 (with FEAT-004 hooks)
-run_phase "02-claude-m2" "switch claude" \
-  "--wait-path src/invoices.js --wait-path src/export.js" \
-  "Switch agy -> claude for Milestone 2 (invoices + aging + CSV)" \
-  600
+run_milestone_failover m2 1 2 \
+  "Milestone 2 (invoices + aging + CSV)" 600 \
+  src/invoices.js src/export.js
+abort_if_phase_failed
 
-# Phase 2b: Simulate a real Claude session/5-hour limit expiration
-echo
-echo "================================================================"
-echo "PHASE 02b — Simulate Claude 5-hour limit expiration in session .jsonl"
-echo "================================================================"
-CLAUDE_LIMIT_INFO="$(python3 - "$PROJECT" <<'PY'
+if [[ "${STRESS_CLAUDE_LIMIT_INJECT:-0}" == 1 && " ${STRESS_AGENTS[*]} " == *" claude "* ]]; then
+  LIMIT_RAN=1
+  PHASE_02B="injected"
+  echo
+  echo "================================================================"
+  echo "PHASE 02b — Simulate Claude 5-hour limit expiration in session .jsonl"
+  echo "================================================================"
+  CLAUDE_LIMIT_INFO="$(python3 - "$PROJECT" <<'PY'
 import json, pathlib, re, sys, time
 real_proj = str(pathlib.Path(sys.argv[1]).resolve())
 escaped = re.sub(r"[^a-zA-Z0-9]", "-", real_proj)
@@ -314,34 +444,80 @@ with target.open("a", encoding="utf-8") as fh:
 print(f"{kind}:{target}")
 PY
 )"
-echo "  -> injected limit error into: $CLAUDE_LIMIT_INFO"
-snapshot "02b-limit-injected" "after simulated Claude limit hit ($CLAUDE_LIMIT_INFO)"
+  echo "  -> injected limit error into: $CLAUDE_LIMIT_INFO"
+  snapshot "02b-limit-injected" "after simulated Claude limit hit ($CLAUDE_LIMIT_INFO)"
+elif [[ "${STRESS_CLAUDE_LIMIT_INJECT:-0}" == 1 ]]; then
+  PHASE_02B="not_applicable"
+  CLAUDE_LIMIT_INFO="(STRESS_CLAUDE_LIMIT_INJECT=1 but claude not on roster)"
+  echo
+  echo "================================================================"
+  echo "PHASE 02b — skipped (claude not on roster)"
+  echo "================================================================"
+else
+  echo
+  echo "================================================================"
+  echo "PHASE 02b — skipped (default; set STRESS_CLAUDE_LIMIT_INJECT=1 to exercise JSONL limit recover)"
+  echo "================================================================"
+fi
 
-# Phase 3: recover after Claude limit hit -> pick cursor for Milestone 3
-run_phase "03-recover-cursor-m3" "recover" \
-  "--pick-agent cursor --wait-path src/server.js --wait-path bin/ledgerlite" \
-  "kala recover after Claude limit -> cursor for Milestone 3 (CLI + HTTP JSON API)" \
-  420
+RECOVER_KALA="recover"
+if [[ "$LIMIT_RAN" -eq 0 ]]; then
+  RECOVER_KALA="recover --assume-limit"
+fi
+RECOVER_TIMEOUT=420
+if [[ " ${STRESS_AGENTS[*]} " == *" grok "* ]]; then
+  RECOVER_TIMEOUT=720
+fi
+run_recover_failover "$RECOVER_TIMEOUT" src/server.js bin/ledgerlite
+abort_if_phase_failed
 
-# Phase 4: switch to grok for Milestone 4 (triggers live-ask on cursor + integration tests)
-run_phase "04-grok-m4" "switch grok" \
-  "--wait-path tests/ledgerlite.test.js --wait-path README.md" \
-  "Switch cursor -> grok for Milestone 4 (test suite + bug fixes + README)" \
-  540
+run_milestone_failover m4 3 4 \
+  "Milestone 4 (test suite + bug fixes + README)" 540 \
+  tests/ledgerlite.test.js README.md
+abort_if_phase_failed
 
-# Phase 5: return to agy on already-trusted repo (verifies tests + exercises agy FEAT-004 hooks)
-run_phase "05-agy-verify" "switch agy" \
-  "--wait-path tests/ledgerlite.test.js --wait-path README.md" \
-  "Switch grok -> agy (return to first CLI) to verify full suite + agy hooks" \
-  360
+run_milestone_failover m5 4 5 \
+  "Verify full suite" 420 \
+  tests/ledgerlite.test.js README.md
+abort_if_phase_failed
 
-snapshot "05-final" "completed 4-CLI + hook + limit-recovery LedgerLite loop"
+snapshot "05-final" "completed ${STRESS_AGENTS_CSV} LedgerLite loop"
+
+CAP="$CAP" STAMP="$STAMP" STRESS_AGENTS_CSV="$STRESS_AGENTS_CSV" \
+WIN_M1="$WIN_M1" WIN_M2="$WIN_M2" WIN_M3="$WIN_M3" WIN_M4="$WIN_M4" WIN_M5="$WIN_M5" \
+PHASE_DONE_M1="$PHASE_DONE_M1" PHASE_DONE_M2="$PHASE_DONE_M2" PHASE_DONE_M3="$PHASE_DONE_M3" \
+PHASE_DONE_M4="$PHASE_DONE_M4" PHASE_DONE_M5="$PHASE_DONE_M5" \
+LIMIT_RAN="$LIMIT_RAN" PHASE_02B="$PHASE_02B" CLAUDE_LIMIT_INFO="$CLAUDE_LIMIT_INFO" RECOVER_KALA="$RECOVER_KALA" \
+node --input-type=module -e '
+import fs from "node:fs";
+const cap = process.env.CAP;
+const meta = {
+  stamp: process.env.STAMP,
+  agents_csv: process.env.STRESS_AGENTS_CSV,
+  agents: process.env.STRESS_AGENTS_CSV.split(",").filter(Boolean),
+  milestones: { m1: process.env.WIN_M1, m2: process.env.WIN_M2, m3: process.env.WIN_M3, m4: process.env.WIN_M4, m5: process.env.WIN_M5 },
+  phase_captures: {
+    m1: process.env.PHASE_DONE_M1, m2: process.env.PHASE_DONE_M2, m3: process.env.PHASE_DONE_M3,
+    m4: process.env.PHASE_DONE_M4, m5: process.env.PHASE_DONE_M5,
+  },
+  roster: process.env.STRESS_AGENTS_CSV.split(",").filter(Boolean),
+  failover: true,
+  phase_02b: process.env.PHASE_02B || "skipped",
+  limit_ran: Number(process.env.LIMIT_RAN || "0"),
+  claude_limit_source: process.env.CLAUDE_LIMIT_INFO,
+  recover_kala: process.env.RECOVER_KALA || "recover",
+};
+fs.writeFileSync(cap + "/stress-meta.json", JSON.stringify(meta, null, 2) + "\n");
+'
 
 # ---------------- INDEPENDENT VERIFICATION OF BUILT APP + HOOKS + LIMIT ----------------
 {
   echo "=== Final Verification of LedgerLite ($STAMP) ==="
   echo "project: $PROJECT"
+  echo "stress_agents: $STRESS_AGENTS_CSV"
+  echo "phase_02b: $PHASE_02B"
   echo "claude_limit_source: $CLAUDE_LIMIT_INFO"
+  echo "limit_ran: $LIMIT_RAN recover_cmd: kala $RECOVER_KALA"
   echo
   echo "--- npm test ---"
   set +e
@@ -367,6 +543,15 @@ snapshot "05-final" "completed 4-CLI + hook + limit-recovery LedgerLite loop"
 import json, pathlib, re, sys
 proj = pathlib.Path(sys.argv[1])
 cap = pathlib.Path(sys.argv[2])
+meta_path = cap / "stress-meta.json"
+meta = json.loads(meta_path.read_text()) if meta_path.is_file() else {}
+agents = meta.get("roster") or meta.get("agents") or []
+limit_ran = bool(meta.get("limit_ran"))
+caps = meta.get("phase_captures") or {}
+phase_recover = caps.get("m3") or "03-m3-recover-unknown"
+phase_m4 = caps.get("m4") or "04-m4-unknown"
+phase_verify = caps.get("m5") or "05-m5-unknown"
+dead_limit_agent = "claude" if limit_ran else (meta.get("milestones") or {}).get("m2", "claude")
 
 def load_json(p: pathlib.Path) -> dict:
     try:
@@ -375,28 +560,61 @@ def load_json(p: pathlib.Path) -> dict:
     except Exception:
         return {}
 
+def agent_hooks_wired(agent: str) -> bool:
+    if agent == "agy":
+        return "kalaga-checkpoint" in load_json(proj / ".agents" / "hooks.json")
+    if agent == "claude":
+        hooks = load_json(proj / ".claude" / "settings.local.json").get("hooks", {})
+        return "PostToolUse" in hooks and "Stop" in hooks
+    if agent == "grok":
+        hooks = load_json(proj / ".grok" / "hooks" / "kalaga-checkpoint.json").get("hooks", {})
+        return "PostToolUse" in hooks and "Stop" in hooks
+    if agent == "codex":
+        hooks = load_json(proj / ".codex" / "hooks.json").get("hooks", {})
+        return "PostToolUse" in hooks and "Stop" in hooks
+    if agent == "pi":
+        p = proj / ".pi" / "extensions" / "kalaga-checkpoint-hook" / "index.js"
+        try:
+            return p.is_file() and "Managed by kalaga" in p.read_text(encoding="utf-8")
+        except OSError:
+            return False
+    return False
+
+def read_seam(phase_id: str) -> str:
+    p = cap / phase_id / "seam-events.txt"
+    return p.read_text(encoding="utf-8") if p.is_file() else ""
+
+hook_results = {a: agent_hooks_wired(a) for a in agents}
+all_hooks_ok = all(hook_results.values()) if agents else False
 claude_cfg = load_json(proj / ".claude" / "settings.local.json")
-perms_ok = isinstance(claude_cfg.get("permissions", {}).get("allow"), list) and len(claude_cfg["permissions"]["allow"]) >= 8
-hooks_ok = "PostToolUse" in claude_cfg.get("hooks", {}) and "Stop" in claude_cfg.get("hooks", {})
-agy_cfg = load_json(proj / ".agents" / "hooks.json")
-agy_ok = "kalaga-checkpoint" in agy_cfg
-cursor_cfg = load_json(proj / ".cursor" / "hooks.json")
-cursor_hooks = cursor_cfg.get("hooks", {}) if isinstance(cursor_cfg.get("hooks"), dict) else {}
-cursor_ok = "postToolUse" in cursor_hooks and "stop" in cursor_hooks
-grok_cfg = load_json(proj / ".grok" / "hooks" / "kalaga-checkpoint.json")
-grok_hooks = grok_cfg.get("hooks", {}) if isinstance(grok_cfg.get("hooks"), dict) else {}
-grok_ok = "PostToolUse" in grok_hooks and "Stop" in grok_hooks
+perms_ok = True
+if "claude" in agents:
+    perms_ok = isinstance(claude_cfg.get("permissions", {}).get("allow"), list) and len(claude_cfg["permissions"]["allow"]) >= 8
 
 err_present = (proj / ".kala" / "hook-errors.log").exists()
-recover_seam = (cap / "03-recover-cursor-m3" / "seam-events.txt").read_text() if (cap / "03-recover-cursor-m3" / "seam-events.txt").exists() else ""
-limit_hit_seen = "limit hit" in recover_seam.lower() and "claude" in recover_seam.lower()
-no_live_ask_dead = "asking claude" not in recover_seam.lower()
-recover_state = (cap / "03-recover-cursor-m3-after" / "state.yaml").read_text() if (cap / "03-recover-cursor-m3-after" / "state.yaml").exists() else ""
-neg_recorded = "claude limit hit:" in recover_state
-grok_seam = (cap / "04-grok-m4" / "seam-events.txt").read_text() if (cap / "04-grok-m4" / "seam-events.txt").exists() else ""
-grok_false_cascade = "limit hit — grok" in grok_seam.lower()
+recover_seam = read_seam(phase_recover)
+recover_state_path = cap / f"{phase_recover}-after" / "state.yaml"
+recover_state = recover_state_path.read_text(encoding="utf-8") if recover_state_path.is_file() else ""
 
-state_yaml = (proj / ".kala" / "state.yaml").read_text() if (proj / ".kala" / "state.yaml").is_file() else ""
+if limit_ran:
+    limit_hit_seen = "limit hit" in recover_seam.lower() and dead_limit_agent in recover_seam.lower()
+    no_live_ask_dead = f"asking {dead_limit_agent}" not in recover_seam.lower()
+    neg_recorded = f"{dead_limit_agent} limit hit:" in recover_state.lower() or "limit hit:" in recover_state.lower()
+else:
+    limit_hit_seen = True
+    no_live_ask_dead = True
+    neg_recorded = True
+
+false_limit_cascade = False
+for phase_id in (phase_m4, phase_verify):
+    seam = read_seam(phase_id).lower()
+    for a in agents:
+        if a == dead_limit_agent and limit_ran:
+            continue
+        if f"limit hit — {a}" in seam or f"limit hit - {a}" in seam:
+            false_limit_cascade = True
+
+state_yaml = (proj / ".kala" / "state.yaml").read_text(encoding="utf-8") if (proj / ".kala" / "state.yaml").is_file() else ""
 m_status = re.search(r"(?m)^status:\s*['\"]?([A-Za-z0-9_-]+)['\"]?", state_yaml)
 ledgerlite_status = m_status.group(1) if m_status else "MISSING"
 status_completed = ledgerlite_status == "COMPLETED"
@@ -405,30 +623,39 @@ readme_exist = (proj / "README.md").is_file() and (proj / "README.md").stat().st
 
 audit_ok = all([
     perms_ok,
-    hooks_ok,
-    agy_ok,
-    cursor_ok,
-    grok_ok,
+    all_hooks_ok,
     limit_hit_seen,
     no_live_ask_dead,
     neg_recorded,
-    not grok_false_cascade,
+    not false_limit_cascade,
     status_completed,
     tests_exist,
     readme_exist,
 ])
 
-print(f"claude_permissions_preserved={perms_ok} claude_hooks_wired={hooks_ok}")
-print(f"agy_hooks_wired={agy_ok} cursor_hooks_wired={cursor_ok} grok_hooks_wired={grok_ok} hook_errors_log_present={err_present}")
-print(f"recover_limit_hit_seen={limit_hit_seen} skipped_live_ask_on_dead_claude={no_live_ask_dead} limit_constraint_recorded={neg_recorded}")
-print(f"grok_false_limit_cascade={grok_false_cascade}")
+print(f"stress_agents={','.join(agents)} limit_ran={limit_ran} recover_phase={phase_recover}")
+for a, ok in sorted(hook_results.items()):
+    print(f"hook_wired_{a}={ok}")
+print(f"claude_permissions_preserved={perms_ok} all_discovered_hooks_wired={all_hooks_ok} hook_errors_log_present={err_present}")
+print(f"recover_limit_hit_seen={limit_hit_seen} skipped_live_ask_on_dead_agent={no_live_ask_dead} limit_constraint_recorded={neg_recorded}")
+print(f"false_limit_cascade={false_limit_cascade}")
 print(f"ledgerlite_status={ledgerlite_status} status_completed={status_completed} tests_exist={tests_exist} readme_exist={readme_exist}")
 print(f"STRESS_AUDIT_OK={audit_ok}")
 PY
   echo "phase_fails=$PHASE_FAILS"
   echo
   echo "--- Backslash, owner & hook-state audit across all snapshots ---"
-  for snap in 00-seed 01-agy-m1-after 02-claude-m2-after 02b-limit-injected 03-recover-cursor-m3-after 04-grok-m4-after 05-agy-verify-after 05-final; do
+  STRESS_SNAPS=(00-seed)
+  [[ -n "$PHASE_DONE_M1" ]] && STRESS_SNAPS+=("${PHASE_DONE_M1}-after")
+  [[ -n "$PHASE_DONE_M2" ]] && STRESS_SNAPS+=("${PHASE_DONE_M2}-after")
+  if [[ "$LIMIT_RAN" -eq 1 ]]; then
+    STRESS_SNAPS+=(02b-limit-injected)
+  fi
+  [[ -n "$PHASE_DONE_M3" ]] && STRESS_SNAPS+=("${PHASE_DONE_M3}-after")
+  [[ -n "$PHASE_DONE_M4" ]] && STRESS_SNAPS+=("${PHASE_DONE_M4}-after")
+  [[ -n "$PHASE_DONE_M5" ]] && STRESS_SNAPS+=("${PHASE_DONE_M5}-after")
+  STRESS_SNAPS+=(05-final)
+  for snap in "${STRESS_SNAPS[@]}"; do
     bs="$(grep '^state_backslashes:' "$CAP/$snap/META.txt" 2>/dev/null | cut -d' ' -f2 || echo '?')"
     own="$(grep '^owner:' "$CAP/$snap/state.yaml" 2>/dev/null | head -1 || echo 'owner: ?')"
     st="$(grep '^status:' "$CAP/$snap/state.yaml" 2>/dev/null | head -1 || echo 'status: ?')"

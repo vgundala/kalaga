@@ -90,18 +90,18 @@ const CHAPTERS = [
     highlight: 'Trust grant saved · package.json, src/db.js, src/ledger.js built · state.yaml updated',
   },
   {
-    id: '02-cursor-m2',
+    id: '02-claude-m2',
     num: 2,
-    badge: 'kala switch cursor',
-    agent: 'Cursor Agent',
+    badge: 'kala switch claude',
+    agent: 'Claude Code',
     title: 'Switch #1: Invoicing Lifecycle & RFC-4180 CSV',
-    beforeDir: '02-cursor-m2-before',
-    afterDir: '02-cursor-m2-after',
-    ptyDir: '02-cursor-m2',
+    beforeDir: '02-claude-m2-before',
+    afterDir: '02-claude-m2-after',
+    ptyDir: '02-claude-m2',
     realSec: 280,
     voiceover:
-      'Now mid-build we pass the baton to a second vendor with kala switch cursor. Zero copy-paste and zero context lost. Kalaga injects the handoff from Antigravity and Cursor picks up at full stride. It reads the ledger schema, builds the invoice lifecycle and RFC-4180 CSV exporter, and saves its live session ID on exit.',
-    highlight: 'Kalaga handoff from agy · src/invoices.js + src/export.js built · Cursor session ID captured',
+      'Now mid-build we pass the baton to a second vendor with kala switch claude. Zero copy-paste and zero context lost. Kalaga injects the handoff from Antigravity and Claude picks up at full stride. It reads the ledger schema, builds the invoice lifecycle and RFC-4180 CSV exporter, and saves its live session ID on exit.',
+    highlight: 'Kalaga handoff from agy · src/invoices.js + src/export.js built · Claude session ID captured',
   },
   {
     id: '03-grok-m3',
@@ -114,8 +114,8 @@ const CHAPTERS = [
     ptyDir: '03-grok-m3',
     realSec: 301,
     voiceover:
-      'Watch the top of the terminal as we fire kala switch grok. Kalaga wakes Cursor back up for seven seconds, merges a fresh handoff summary, and launches Grok 4.7. Then right in the middle of deep reasoning we cut Grok off cold before a single file hits disk. In a normal workflow, that crash costs you twenty minutes of reconstruction.',
-    highlight: 'live-ask (cursor) merged in ~7s · Grok interrupted before writing Milestone 3',
+      'Watch the top of the terminal as we fire kala switch grok. Kalaga runs live-ask on the prior agent for about seven seconds, merges a fresh handoff summary, and launches Grok 4.7. Then right in the middle of deep reasoning we cut Grok off cold before a single file hits disk. In a normal workflow, that crash costs you twenty minutes of reconstruction.',
+    highlight: 'live-ask merged in ~7s · Grok interrupted before writing Milestone 3',
   },
   {
     id: '04-agy-m4',
@@ -142,7 +142,7 @@ const CHAPTERS = [
     ptyDir: '05-grok-m4',
     realSec: 332,
     voiceover:
-      'Now we bring Grok back to finish strong on Milestone 4. Reading code authored by both Antigravity and Cursor, Grok writes 509 lines of adversarial tests across the ledger, CSV exports, the CLI, and the HTTP server. Seven out of seven tests pass on the very first run and state.yaml flips to COMPLETED.',
+      'Now we bring Grok back to finish strong on Milestone 4. Reading code authored by Antigravity and Claude, Grok writes 509 lines of adversarial tests across the ledger, CSV exports, the CLI, and the HTTP server. Seven out of seven tests pass on the very first run and state.yaml flips to COMPLETED.',
     highlight: 'tests/ledgerlite.test.js (509 lines) + README.md · 7/7 passing · status: COMPLETED',
   },
   {

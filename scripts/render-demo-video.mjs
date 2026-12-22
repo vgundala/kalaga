@@ -132,7 +132,7 @@ try {
     fs.mkdirSync(args.preview, { recursive: true });
     for (const [idx, tMs, name] of [
       [0, 4200, 'ch1-agy-blurred.png'],
-      [1, 2000, 'ch2-cursor-blurred.png'],
+      [1, 2000, 'ch2-claude-blurred.png'],
       [2, 4200, 'ch3-grok-blurred.png'],
       [5, 31000, 'ch6-finale.png'],
     ]) {
