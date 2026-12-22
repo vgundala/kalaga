@@ -18,9 +18,6 @@ __pycache__/
 *.py[cod]
 *.tgz
 
-# LedgerLite live-stress harness (operator-local; not published)
-scripts/live-stress-ledgerlite.sh
-scripts/stress-preflight.sh
-scripts/stress-phase-helpers.py
-scripts/stress-agent-rotate.mjs
-scripts/stress-installed-agents.mjs
+# Operator-local scripts (only build-dist ships in the npm tarball / public repo)
+scripts/*
+!scripts/build-dist.mjs
