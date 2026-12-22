@@ -7,7 +7,7 @@ Verify Kalaga (`kala`) on a multi-layer software build complex enough to expose 
 Target application: **`LedgerLite`**, a zero-dependency Node 24 double-entry accounting package backed by `node:sqlite`, `node:http`, and `node:test`.
 
 Capture archive: local `.handoff-capture/20261124T192923Z/` under the LedgerLite workspace used for the run.
-Replay harness: `scripts/live-stress-ledgerlite.sh`
+Replay harness: operator-local (not published in this repository).
 
 ## Stress Constraints
 

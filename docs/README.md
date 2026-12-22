@@ -14,6 +14,7 @@
 | [`guides/qa-checklist.md`](guides/qa-checklist.md) | Test execution checklist |
 | [`guides/qa-results.md`](guides/qa-results.md) | Execution log / results |
 | [`guides/qa-live-build-report.md`](guides/qa-live-build-report.md) | Multi-CLI stress build (`LedgerLite`) seam captures and fixes |
+| [`guides/ledgerlite-stress-report-20261222T140213Z.md`](guides/ledgerlite-stress-report-20261222T140213Z.md) | **0.9.5.1** five-agent LedgerLite validation evidence (2026-12-22) |
 | [`papers/kalaga-multi-cli-handoff.md`](papers/kalaga-multi-cli-handoff.md) | Design paper + competitive landscape |
 
 ## Design specs (behavior)

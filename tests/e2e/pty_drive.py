@@ -33,7 +33,7 @@ TRUST_SCREEN_BYTES = 4500
 APPROVAL_SCREEN_BYTES = 12000
 HIGHLIGHT_LINE_RE = re.compile(r"^[ \t]*[❯>*]\s*(.+)$", re.MULTILINE)
 
-# Match scripts/stress-phase-helpers.py LIMIT_SNIPPETS (generic vendor limits / quota).
+# Generic vendor limit / quota snippets (aligned with LedgerLite live validation harness).
 LIMIT_STRESS_SNIPPETS = (
     "limit hit",
     "quota limit",

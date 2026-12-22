@@ -6,7 +6,7 @@
 - **`kala run` trust resolution** fixed — interactive runs now call `resolveTrust` before spawn (avoids `trust is not defined`).
 - **Pi checkpoint extension** installs at `.pi/extensions/kalaga-checkpoint-hook/index.js`; install/uninstall remove legacy managed paths under `.pi/extensions/`.
 - **`rankTakers`** can deprioritize agents with `"<agent> limit hit:"` in `negative_constraints` when callers pass handoff state (optional fourth argument).
-- **LedgerLite live stress** (scripts only): milestone failover across installed CLIs, PTY trust/quota handling, `stress-meta.json`; Phase 02b Claude JSONL limit inject is **off by default** (`STRESS_CLAUDE_LIMIT_INJECT=1` to enable); recover uses `--assume-limit` when 02b is skipped.
+- **LedgerLite multi-CLI validation evidence** (0.9.5.1, five agents): see [`docs/guides/ledgerlite-stress-report-20261222T140213Z.md`](docs/guides/ledgerlite-stress-report-20261222T140213Z.md).
 
 ## 0.9.4 — 2026-12-16
 
