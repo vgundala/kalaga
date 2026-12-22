@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.9.5.1 — 2026-12-22
+## 0.9.5 — 2026-12-22
+
+npm publishes **0.9.5** (registry semver is `major.minor.patch` only). Git tag **v0.9.5.1** marks the same release line on GitHub.
+
+- **E2E driver** lives at `tests/e2e/qa-e2e-regression.sh`; `npm run test:e2e:auto` / `test:e2e` work from a git checkout.
+
+## 0.9.5.1 — 2026-12-22 (git tag)
 
 - **Codex interactive launch** no longer passes `--trust` on `codex <prompt>` / resume (exec-only flag); headless live-ask still uses `--trust` under `codex exec`.
 - **`kala run` trust resolution** fixed — interactive runs now call `resolveTrust` before spawn (avoids `trust is not defined`).
