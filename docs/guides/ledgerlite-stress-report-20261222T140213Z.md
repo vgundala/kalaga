@@ -117,11 +117,6 @@ Representative coverage from the passing suite:
 
 ### Demo video (from this run’s capture)
 
-Two **1080p** exports from the same redacted capture (larger terminal/YAML fonts, ~2s holds on handoff-ready frames):
-
-| File | Use |
-|------|-----|
-| [`kalaga-ledgerlite-multicli-demo-20261222-muted.mp4`](../assets/kalaga-ledgerlite-multicli-demo-20261222-muted.mp4) | **README / social feeds** — no audio track (~2 min with between-chapter pauses) |
-| [`kalaga-ledgerlite-multicli-demo-20261222.mp4`](../assets/kalaga-ledgerlite-multicli-demo-20261222.mp4) | **Narrated** — Kokoro `am_michael` voiceover (~1m50s) |
+[Watch on YouTube](https://youtu.be/-WEUn2p0YbM) (2:03, 1080p, narrated with English captions).
 
 Six chapters: **agy** (M1) → **claude** (M2) → **grok** recover (M3) → **pi** (M4–M5) → verification finale.

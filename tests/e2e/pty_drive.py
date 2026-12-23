@@ -16,16 +16,22 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import fcntl
 import os
-import pty
 import re
 import select
 import signal
 import struct
 import sys
-import termios
 import time
+
+try:
+    import fcntl
+    import pty
+    import termios
+except ImportError:  # Windows: pattern tests import helpers without driving a POSIX PTY
+    fcntl = None  # type: ignore[assignment]
+    pty = None  # type: ignore[assignment]
+    termios = None  # type: ignore[assignment]
 
 CSI_RE = re.compile(r"\x1b\[[0-9;?<=>!]*[A-Za-z]|\x1b\].*?(?:\x07|\x1b\\)|\x1b.")
 # Recent PTY bytes used for trust menus (avoid stale scrollback from kalaga stderr).
