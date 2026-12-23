@@ -8,6 +8,14 @@ Kalaga (`kala`) sits in front of the agent tools you already use—Antigravity (
 
 No cloud account. No runtime dependencies. A git checkout runs as-is. `npm pack` builds plain JavaScript into `dist/` so an install does not ask Node to strip TypeScript inside `node_modules`.
 
+## Watch the demo
+
+A two-minute walkthrough: one project built across Antigravity, Claude, Grok, Codex, and Pi, handing off through `.kala/state.yaml`. Captions are included.
+
+[![Kalaga demo: one project handed off across five AI coding CLIs](docs/assets/demo-poster.png)](https://youtu.be/-WEUn2p0YbM)
+
+[Watch on YouTube](https://youtu.be/-WEUn2p0YbM)
+
 ## Why it exists
 
 I already held the AI subscriptions, some strong and some still improving, and kept looking for a way to combine them so tokens did not sit idle when one product hit a wall. Coding CLIs are close enough now that the missing piece is continuity. Unpredictable Google AI Pro / Antigravity limits made that gap hard to ignore.
