@@ -114,3 +114,14 @@ Representative coverage from the passing suite:
 | [`qa-live-build-report.md`](qa-live-build-report.md) | Earlier LedgerLite run (different roster); historical seam narrative |
 | [`qa-approach.md`](qa-approach.md) | How Kalaga system validation is approached |
 | [`qa-results.md`](qa-results.md) | E2E regression execution log |
+
+### Demo video (from this run’s capture)
+
+Two **1080p** exports from the same redacted capture (larger terminal/YAML fonts, ~2s holds on handoff-ready frames):
+
+| File | Use |
+|------|-----|
+| [`kalaga-ledgerlite-multicli-demo-20261222-muted.mp4`](../assets/kalaga-ledgerlite-multicli-demo-20261222-muted.mp4) | **README / social feeds** — no audio track (~2 min with between-chapter pauses) |
+| [`kalaga-ledgerlite-multicli-demo-20261222.mp4`](../assets/kalaga-ledgerlite-multicli-demo-20261222.mp4) | **Narrated** — Kokoro `am_michael` voiceover (~1m50s) |
+
+Six chapters: **agy** (M1) → **claude** (M2) → **grok** recover (M3) → **pi** (M4–M5) → verification finale.
