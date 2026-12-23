@@ -2,9 +2,9 @@
 # Kalaga — repeatable real-agent E2E regression driver.
 #
 # Usage:
-#   ./scripts/qa-e2e-regression.sh              # auto + interactive F-chain (needs TTY or PTY)
-#   ./scripts/qa-e2e-regression.sh --auto-only  # S-*, R-*, assertable F subsets (CI-safe)
-#   ./scripts/qa-e2e-regression.sh --full       # force interactive/PTY agent chain
+#   ./tests/e2e/qa-e2e-regression.sh              # auto + interactive F-chain (needs TTY or PTY)
+#   ./tests/e2e/qa-e2e-regression.sh --auto-only  # S-*, R-*, assertable F subsets (CI-safe)
+#   ./tests/e2e/qa-e2e-regression.sh --full       # force interactive/PTY agent chain
 #
 # Determinism: fixed seed strings, fixed step order, assertions on Kalaga-side
 # state/stderr/exit codes. Vendor prose is not golden-compared.
@@ -16,7 +16,7 @@ MODE=full
 if [[ "${1:-}" == "--auto-only" ]]; then MODE=auto; shift; fi
 if [[ "${1:-}" == "--full" ]]; then MODE=full; shift; fi
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 KALA_BIN="${KALA_BIN:-$REPO_ROOT/bin/kala}"
 PTY_DRIVE="${PTY_DRIVE:-$REPO_ROOT/tests/e2e/pty_drive.py}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -77,21 +77,19 @@ yaml_field() {
 require_agents() {
   local need=0
   command -v agy >/dev/null && need=$((need + 1))
-  command -v cursor-agent >/dev/null && need=$((need + 1))
   command -v claude >/dev/null && need=$((need + 1))
   command -v grok >/dev/null && need=$((need + 1))
   echo "$need"
 }
 
 pick_agents() {
-  # Preferred chain for handoff proof: claude → cursor → agy (qa-approach §5.4).
+  # Preferred chain for handoff proof: claude → grok → agy (qa-approach §5.4).
   # PTY automation note: agy defaults trust chooser to Yes; Claude defaults to No
   # (arrow keys often ignored under raw PTY). Full mode tries each for F-01.
   AGENTS_AVAIL=()
   command -v claude >/dev/null && AGENTS_AVAIL+=(claude) || true
-  command -v cursor-agent >/dev/null && AGENTS_AVAIL+=(cursor) || true
-  command -v agy >/dev/null && AGENTS_AVAIL+=(agy) || true
   command -v grok >/dev/null && AGENTS_AVAIL+=(grok) || true
+  command -v agy >/dev/null && AGENTS_AVAIL+=(agy) || true
 }
 
 seed_rich_state() {
@@ -169,7 +167,7 @@ fi
 
 # ---------- S-03 roster (status lists agents; kala agents was removed) ----------
 if agents_out="$(kala status 2>&1)"; then
-  if [[ "$agents_out" == *"agy"* || "$agents_out" == *"claude"* || "$agents_out" == *"cursor"* || "$agents_out" == *"grok"* || "$agents_out" == *"codex"* ]]; then
+  if [[ "$agents_out" == *"agy"* || "$agents_out" == *"claude"* || "$agents_out" == *"grok"* || "$agents_out" == *"codex"* ]]; then
     record "S-03" "Pass" "roster via status"
   else
     record "S-03" "Fail" "status missing agent roster"
@@ -291,10 +289,10 @@ fi
 # ---------- F-15 unknown --strict-state does not launch (OPS-006) ----------
 seed_thin_state >/dev/null 2>&1
 set +e
-strict_out="$(kala switch cursor --strict-state 2>&1)"; ec=$?
+strict_out="$(kala switch grok --strict-state 2>&1)"; ec=$?
 set -e
 owner="$(yaml_field .kala/state.yaml owner)"
-if [[ "$ec" -eq 2 && "$owner" != "cursor" ]]; then
+if [[ "$ec" -eq 2 && "$owner" != "grok" ]]; then
   record "F-15" "Pass" "--strict-state exit 2; owner='$owner'"
 else
   record "F-15" "Fail" "expected exit 2 without switching (ec=$ec owner='$owner'): $strict_out"
@@ -394,9 +392,9 @@ node -e '
   if (Object.keys(sl).length !== 0) process.exit(1);
 ' "$cu_overlap" "$cu_post5" "$cu_stop_go" "$cu_stop_loop" 2>"$LOG_DIR/h04.err" || h04_ok=0
 if [[ $h04_ok -eq 1 ]]; then
-  record "H-04" "Pass" "cursor _hook PostToolUse + Stop + loop/overlap guards ok"
+  record "H-04" "Pass" "legacy .cursor hooks.json _hook PostToolUse + Stop + loop/overlap guards ok"
 else
-  record "H-04" "Fail" "cursor _hook pipe assertion failed (ov=$cu_overlap post5=$cu_post5 stop=$cu_stop_go loop=$cu_stop_loop)"
+  record "H-04" "Fail" "legacy .cursor _hook pipe assertion failed (ov=$cu_overlap post5=$cu_post5 stop=$cu_stop_go loop=$cu_stop_loop)"
 fi
 
 HOOK_GROK_REPO="$RUN_ROOT/hook-grok"
@@ -459,12 +457,11 @@ else
   A1="${AGENTS_AVAIL[0]}"
   A2="${AGENTS_AVAIL[1]:-}"
   A3="${AGENTS_AVAIL[2]:-}"
-  # PTY reliability order: agy (trust defaults Yes), then cursor, then claude
+  # PTY reliability order: agy (trust defaults Yes), then grok, then claude
   F01_TRY=()
   command -v agy >/dev/null && F01_TRY+=(agy)
-  command -v cursor-agent >/dev/null && F01_TRY+=(cursor)
-  command -v claude >/dev/null && F01_TRY+=(claude)
   command -v grok >/dev/null && F01_TRY+=(grok)
+  command -v claude >/dev/null && F01_TRY+=(claude)
 
   F01_OK=0
   F01_AGENT=""
@@ -499,28 +496,28 @@ else
   A2="${REST[0]:-}"
   A3="${REST[1]:-}"
 
-  if [[ "$F01_AGENT" == "cursor" ]]; then
-    record "F-03" "Pass" "covered by F-01 (cursor)"
-  elif [[ " ${AGENTS_AVAIL[*]} " == *" cursor "* ]]; then
-    echo "--- F-03 / F-30 / F-31: cursor via Kalaga ---"
+  if [[ "$F01_AGENT" == "grok" ]]; then
+    record "F-03" "Pass" "covered by F-01 (grok)"
+  elif [[ " ${AGENTS_AVAIL[*]} " == *" grok "* ]]; then
+    echo "--- F-03 / F-30 / F-31: grok via Kalaga ---"
     kala trust revoke --all >/dev/null 2>&1 || true
     set +e
-    PTY_TIMEOUT=150 run_pty F-03 run cursor
+    PTY_TIMEOUT=150 run_pty F-03 run grok
     f03_ec=$?
     set -e
-    if [[ $f03_ec -eq 0 ]] || pty_owner_ok cursor; then
-      record "F-03" "Pass" "kala run cursor under PTY (ec=$f03_ec owner=$(yaml_field .kala/state.yaml owner))"
+    if [[ $f03_ec -eq 0 ]] || pty_owner_ok grok; then
+      record "F-03" "Pass" "kala run grok under PTY (ec=$f03_ec owner=$(yaml_field .kala/state.yaml owner))"
     else
-      record "F-03" "Fail" "cursor PTY failed; see $LOG_DIR/F-03.pty.log"
+      record "F-03" "Fail" "grok PTY failed; see $LOG_DIR/F-03.pty.log"
     fi
     # Trust: cold prompt in transcript + grant list after y
     trust_out="$(kala trust 2>&1 || true)"
     if grep -qiE "kalaga path trust|trust this directory for kalaga" "$LOG_DIR/F-03.pty.log" 2>/dev/null; then
       record "F-30" "Pass" "Kalaga cold trust prompt observed"
-    elif [[ "$f03_ec" -eq 0 ]] || pty_owner_ok cursor; then
-      record "F-30" "Pass" "cursor launched via Kalaga (prompt may have been brief)"
+    elif [[ $f03_ec -eq 0 ]] || pty_owner_ok grok; then
+      record "F-30" "Pass" "grok launched via Kalaga (prompt may have been brief)"
     else
-      record "F-30" "Blocked" "no cursor launch to observe trust"
+      record "F-30" "Blocked" "no grok launch to observe trust"
     fi
     if [[ "$trust_out" != *"no trust grants"* && -n "$trust_out" ]]; then
       record "F-31" "Pass" "grant listed after affirmative"
@@ -530,9 +527,9 @@ else
       record "F-31" "Blocked" "no grant in trust status: $trust_out"
     fi
   else
-    record "F-03" "Blocked" "cursor-agent not on PATH"
-    record "F-30" "Blocked" "cursor-agent not on PATH"
-    record "F-31" "Blocked" "cursor-agent not on PATH"
+    record "F-03" "Blocked" "grok not on PATH"
+    record "F-30" "Blocked" "grok not on PATH"
+    record "F-31" "Blocked" "grok not on PATH"
   fi
 
   if [[ "$F01_AGENT" == "agy" ]]; then

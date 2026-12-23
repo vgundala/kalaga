@@ -57,7 +57,7 @@ function entry(text, display) {
   return { type: 'custom_message', customType: 'kalaga-checkpoint', content: text, display: display !== false };
 }
 
-export default function kalagaCheckpoint(pi) {
+export default function kalagaHooksExtension(pi) {
   // Only boundary events are actionable in pi; entries/continue on other events
   // are ignored. Nudges are gated by kalaga's policy, never unconditional —
   // an unconditional continue: true is an endless loop (extensions.md).
@@ -736,7 +736,24 @@ export function defaultInstallAgents(): HookAgentKey[] {
   return installed;
 }
 
+const PI_EXTENSION_LEGACY_RELS = [
+  '.pi/extensions/kalaga-checkpoint/index.js',
+  '.pi/extensions/kalaga-hooks-extension/index.js',
+];
+
+function removeManagedPiExtension(repoDir: string, rel: string): void {
+  const file = path.join(repoDir, rel);
+  try {
+    const raw = fs.readFileSync(file, 'utf8');
+    if (!raw.includes('Managed by kalaga')) return;
+    fs.unlinkSync(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+}
+
 function installPiHooks(repoDir: string, kalaBin: string, _cfg: HookConfig): { gitignoreWarning: boolean } {
+  for (const rel of PI_EXTENSION_LEGACY_RELS) removeManagedPiExtension(repoDir, rel);
   const file = path.join(repoDir, PI_EXTENSION_REL);
   assertAncestorsSafe(repoDir, file, PI_EXTENSION_REL);
   ensureSafeDirChain(repoDir, path.dirname(file), PI_EXTENSION_REL);
@@ -745,15 +762,19 @@ function installPiHooks(repoDir: string, kalaBin: string, _cfg: HookConfig): { g
 }
 
 function uninstallPiHooks(repoDir: string): boolean {
-  const file = path.join(repoDir, PI_EXTENSION_REL);
-  let st: fs.Stats | null;
-  try { st = lstatOrNull(file); } catch { return false; }
-  if (!st) return false;
-  // Only remove a file kalaga wrote — never a user extension that happens to sit there.
-  const raw = fs.readFileSync(file, 'utf8');
-  if (!raw.includes('Managed by kalaga')) return false;
-  fs.unlinkSync(file);
-  return true;
+  let removed = false;
+  const candidates = [PI_EXTENSION_REL, ...PI_EXTENSION_LEGACY_RELS];
+  for (const rel of candidates) {
+    const file = path.join(repoDir, rel);
+    let st: fs.Stats | null;
+    try { st = lstatOrNull(file); } catch { continue; }
+    if (!st) continue;
+    const raw = fs.readFileSync(file, 'utf8');
+    if (!raw.includes('Managed by kalaga')) continue;
+    fs.unlinkSync(file);
+    removed = true;
+  }
+  return removed;
 }
 
 export function installHooks(

@@ -150,7 +150,7 @@ const config: AgentConfig = {
   key: 'grok',
   interactive: ['grok'],
   promptPrefix: '',
-  trustFlags: [],
+  trustFlags: ['--trust'],
   headless: ['--permission-mode', 'plan', '--output-format', 'plain', '--reasoning-effort', 'low', '--max-turns', '1', '-p'],
   resumeByIdPrefix: ['-r'],
   limitPatterns: [...LIMIT_PATTERNS],

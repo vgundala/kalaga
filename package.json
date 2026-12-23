@@ -1,6 +1,6 @@
 {
   "name": "kalaga",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "Kalaga (Telugu: a mix/blending) \u2014 local handoff across AI coding CLIs (Antigravity/agy, Grok Build, Claude, Codex, Pi) when a usage limit hits.",
   "type": "module",
   "license": "MIT",
@@ -20,8 +20,8 @@
     "build": "node scripts/build-dist.mjs",
     "prepack": "npm run build",
     "test": "node tests/run.ts",
-    "test:e2e": "bash scripts/qa-e2e-regression.sh --full",
-    "test:e2e:auto": "bash scripts/qa-e2e-regression.sh --auto-only",
+    "test:e2e": "bash tests/e2e/qa-e2e-regression.sh --full",
+    "test:e2e:auto": "bash tests/e2e/qa-e2e-regression.sh --auto-only",
     "status": "node src/index.ts status"
   },
   "engines": {

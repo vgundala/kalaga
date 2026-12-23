@@ -4,6 +4,7 @@
 // ranking is (owns the handoff state) → (least recently used) → (installed).
 // The result is a shortlist with a recommended pick; the user always confirms.
 import type { AgentUsage } from './ledger.ts';
+import type { HandoffState } from './state/state.ts';
 
 export interface Recommendation {
   agent: AgentUsage['agent'];
@@ -14,14 +15,29 @@ export interface Recommendation {
 /** Rank agents that can take over (or start with). Uninstalled CLIs are
  *  never listed; the exhausted one is excluded. No agent is demoted for having
  *  "low headroom" — that number was never the vendor's balance. */
+/** Agents recorded as limit-hit in handoff state — deprioritized until no one else is left. */
+export function limitTiredAgents(state: HandoffState | null | undefined): Set<string> {
+  const tired = new Set<string>();
+  if (!state) return tired;
+  for (const line of state.negative_constraints ?? []) {
+    const m = /^([a-z]+) limit hit:/i.exec(line.trim());
+    if (m) tired.add(m[1].toLowerCase());
+  }
+  return tired;
+}
+
 export function rankTakers(
   ledger: AgentUsage[],
   dead: string | null,
   stateOwner: string | null,
+  state: HandoffState | null = null,
+  allowTired = false,
 ): Recommendation[] {
+  const tired = allowTired ? new Set<string>() : limitTiredAgents(state);
   const recs: Recommendation[] = [];
   for (const u of ledger) {
     if (u.agent === dead) continue;
+    if (tired.has(u.agent)) continue;
     if (!u.installed) continue;
     let score = 0;
     const bits: string[] = [];
@@ -36,7 +52,11 @@ export function rankTakers(
     }
     recs.push({ agent: u.agent, reason: bits.join(', '), score });
   }
-  return recs.sort((a, b) => b.score - a.score);
+  const sorted = recs.sort((a, b) => b.score - a.score);
+  if (sorted.length === 0 && !allowTired && tired.size > 0) {
+    return rankTakers(ledger, dead, stateOwner, state, true);
+  }
+  return sorted;
 }
 
 function ago(ms: number): string {

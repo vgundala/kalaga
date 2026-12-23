@@ -41,7 +41,7 @@ live-ask, and first-run discovery.
 - Provider rate-limit / quota signatures in a **narrow Pi-only** pattern list
   (`PI_LIMIT_PATTERNS`), not the shared `LIMIT_PATTERNS` (P9).
 - First-run discovery and an explicit "pi not found" hint (P6).
-- **A generated checkpoint extension** at `.pi/extensions/kalaga-checkpoint/index.js`
+- **A generated hooks extension** at `.pi/extensions/kalaga-checkpoint-hook/index.js`
   (P11). Moved Out → In on 2026-12-16: the user requires the in-session nudge so
   context is preserved before a compaction collapses the transcript; FEAT-009
   absorb after the fact is not the same thing.
@@ -114,7 +114,7 @@ the header `cwd`, or that surfaces tool-result text to the trap.
 ## 6. Open decisions
 
 - **Hook placement — resolved (P11):** generated per-repo
-  `.pi/extensions/kalaga-checkpoint/index.js`, auto-discovered one level deep,
+  `.pi/extensions/kalaga-checkpoint-hook/index.js`, auto-discovered one level deep,
   with policy kept in `hook.ts`. A `settings.json` path entry was rejected: it
   would write outside the repo and survive `kala hooks uninstall`.
 - **Pi as multiplier:** one `pi` install spans several provider pools. Whether `kala status` should break Pi down per provider is out of scope for v1.

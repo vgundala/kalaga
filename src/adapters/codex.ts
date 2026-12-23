@@ -1,6 +1,6 @@
 import { LIMIT_PATTERNS } from '../limits.ts';
 import type { AgentConfig } from '../config.ts';
-import { liveAskArgv as liveAsk, resumeArgv as resume } from './argv.ts';
+import { resumeArgv as resume } from './argv.ts';
 import { withinSessionTtl } from './ttl.ts';
 import type { VendorAdapter } from './types.ts';
 import fs from 'node:fs';
@@ -256,11 +256,22 @@ async function codexText(repoDir: string): Promise<string> {
   return codexPlainFromJsonl(tailFile(hint.rolloutPath));
 }
 
+/** Codex accepts `--trust` only under `codex exec`, not `codex <prompt>` / `codex resume`.
+ *  Project trust is ~/.codex/config.toml; Kalaga path trust does not map to a global flag. */
+function codexLiveAskArgv(prompt: string, sessionId: string | undefined, trust: boolean): string[] {
+  const trustArgs = trust ? ['--trust'] : [];
+  if (sessionId) {
+    if (!isValidSessionId(sessionId)) throw new Error(`invalid session id for resume: ${JSON.stringify(sessionId)}`);
+    return [...config.headlessResumePrefix!, ...trustArgs, sessionId, prompt];
+  }
+  return [...config.headless, ...trustArgs, prompt];
+}
+
 const config: AgentConfig = {
   key: 'codex',
   interactive: ['codex'],
   promptPrefix: '',
-  trustFlags: ['--trust'],
+  trustFlags: [],
   headless: ['exec', '--sandbox', 'read-only'],
   resumeByIdPrefix: ['resume'],
   headlessResumePrefix: ['exec', '--sandbox', 'read-only', 'resume'],
@@ -275,5 +286,5 @@ export const codexAdapter: VendorAdapter = {
   sessionFresh: codexFresh,
   lastSessionText: codexText,
   resumeArgv: (id) => resume(config, id),
-  liveAskArgv: (prompt, sessionId, trust) => liveAsk(config, prompt, sessionId, trust),
+  liveAskArgv: codexLiveAskArgv,
 };

@@ -8,6 +8,14 @@ Kalaga (`kala`) sits in front of the agent tools you already use—Antigravity (
 
 No cloud account. No runtime dependencies. A git checkout runs as-is. `npm pack` builds plain JavaScript into `dist/` so an install does not ask Node to strip TypeScript inside `node_modules`.
 
+## Watch the demo
+
+A two-minute walkthrough: one project built across Antigravity, Claude, Grok, Codex, and Pi, handing off through `.kala/state.yaml`. Captions are included.
+
+[![Kalaga demo: one project handed off across five AI coding CLIs](docs/assets/demo-poster.png)](https://youtu.be/-WEUn2p0YbM)
+
+[Watch on YouTube](https://youtu.be/-WEUn2p0YbM)
+
 ## Why it exists
 
 I already held the AI subscriptions, some strong and some still improving, and kept looking for a way to combine them so tokens did not sit idle when one product hit a wall. Coding CLIs are close enough now that the missing piece is continuity. Unpredictable Google AI Pro / Antigravity limits made that gap hard to ignore.
@@ -161,7 +169,7 @@ a limit assumption nobody saw.
 
 **Live-ask:** `kala switch` may ask the previous agent for a YAML update when Kalaga still has a fresh session id for that agent (headless, 30 second timeout). The call resumes that session and passes the vendor trust flag when this directory already has a Kalaga grant. A limit exit does not ask the agent that just ran out. If the ask fails, the existing state stays.
 
-**Continuous checkpointing (`kala init` / `kala hooks`):** `kala init` automatically installs non-destructive lifecycle hooks for the supported agents found on your `PATH` — Claude Code (`.claude/settings.local.json`), Antigravity (`.agents/hooks.json`), Cursor (`.cursor/hooks.json`), Grok (`.grok/hooks/kalaga-checkpoint.json`), and/or Codex (`.codex/hooks.json`), and/or Pi (`.pi/extensions/kalaga-checkpoint/index.js`). When `cursor-agent` is Grok Build, init installs the Grok hook only. Pass `kala init --no-hooks` to skip, or run `kala hooks install [--agents claude,agy,cursor,grok,codex,pi]` separately (`--agents cursor` still writes the Cursor file when you ask for it). While you work, Kalaga tracks edits and checkpoint age in `.kala/.hook-state.json` (deduplicating cross-vendor calls) and nudges the active agent to refresh `.kala/state.yaml` when stale. Grok requires project folder trust (`/hooks-trust`) before executing repo hooks, and Pi loads `.pi/extensions` only after the project is trusted. Use `kala hooks status` to inspect installed hooks and checkpoint age, and `kala hooks uninstall` at any time to remove only Kalaga entries cleanly.
+**Continuous checkpointing (`kala init` / `kala hooks`):** `kala init` automatically installs non-destructive lifecycle hooks for the supported agents found on your `PATH` — Claude Code (`.claude/settings.local.json`), Antigravity (`.agents/hooks.json`), Cursor (`.cursor/hooks.json`), Grok (`.grok/hooks/kalaga-checkpoint.json`), and/or Codex (`.codex/hooks.json`), and/or Pi (`.pi/extensions/kalaga-checkpoint-hook/index.js`). When `cursor-agent` is Grok Build, init installs the Grok hook only. Pass `kala init --no-hooks` to skip, or run `kala hooks install [--agents claude,agy,cursor,grok,codex,pi]` separately (`--agents cursor` still writes the Cursor file when you ask for it). While you work, Kalaga tracks edits and checkpoint age in `.kala/.hook-state.json` (deduplicating cross-vendor calls) and nudges the active agent to refresh `.kala/state.yaml` when stale. Grok requires project folder trust (`/hooks-trust`) before executing repo hooks, and Pi loads `.pi/extensions` only after the project is trusted. Use `kala hooks status` to inspect installed hooks and checkpoint age, and `kala hooks uninstall` at any time to remove only Kalaga entries cleanly.
 
 **Same-agent continuity:** `kala resume` reopens a captured session id when the vendor supports it. The conversation already has context, so Kalaga does not inject a handoff prompt. Session ids are discovered from each vendor’s local store when a stable signature exists (Claude jsonl, Cursor chat meta, Grok sqlite, Codex sqlite/rollout jsonl, Antigravity `~/.gemini/antigravity-cli`).
 
@@ -179,6 +187,18 @@ kalaga · my-project · main
 
 There is **no ceiling and no "left" figure**. The old `tokens/250k … left` row was a fixed builtin guess, not the vendor's balance, and it cannot forecast a limit hit — a limit arrives whether or not the estimate says so. A context window is a model property, not a budget: it is printed as information and never used to rank or gate anything. A handoff is triggered by the limit-hit signal itself (exit trap + transcript signature).
 
+### Pi and Crust
+
+[Pi](https://pi.dev) is a harness rather than a subscription: one install can drive ChatGPT, Copilot, Google AI Ultra, Grok, or your own models, so Kalaga reports what Pi measured instead of modelling a quota. Launch it with `kala run pi`, reopen a session with `kala resume pi`, and add the checkpoint extension with `kala hooks install --agents pi` (Pi loads it after you trust the project). If `pi` is installed under nvm and missing from `PATH`, point `PI_BIN` (or `KALA_PI_BIN`) at the executable.
+
+[Crust](https://github.com/vgundala/crust) is a companion Pi extension from the same author: execution guardrails, a read-only plan mode, a live context monitor, YAML session archiving, silent continuity, and `/handoff`. Install it into Pi from npm (`@vgundala/crust`):
+
+```sh
+pi install npm:@vgundala/crust
+```
+
+Kalaga works without Crust. When both are in a project, Kalaga detects Crust's continuity file `.pi/.crust-auto-state.yaml` as external state and folds any fresher goal or next step into `.kala/state.yaml`. It never reads the `.pi/crust-history/` archives, which can contain secrets. Keep both paths in `.gitignore`.
+
 `kala init` and `kala hooks install` auto-create or append `.gitignore` entries for `.kala/` and machine-local hook configs. Never store secrets in handoff state.
 
 ## Known vendor seams
@@ -192,12 +212,12 @@ Kalaga owns the handoff contract (`.kala/state.yaml`, switch, resume, ranking). 
 | **Grok live-ask** | Large sessions may exceed the 30s ask | Headless ask uses low reasoning / one turn; on miss: keep existing `state.yaml`. |
 | **Cursor usage** | `[est.]` in `kala status` | Coarse heuristic only; not quota. |
 | **Pi models** | `[ctx] 384k` for a 384k-mode session | Read from Pi's own catalog for the active model; no catalog entry → nothing printed, never a guess. Display only. |
-| **Pi extensions** | Checkpoint hook at `.pi/extensions/kalaga-checkpoint/index.js` | Pi loads it only after project trust; install prints the trust requirement. |
+| **Pi extensions** | Hooks shim at `.pi/extensions/kalaga-checkpoint-hook/index.js` | Pi loads it only after project trust; install prints the trust requirement. |
 | **Limit detection** | Limit menu after exit | Best-effort phrase match on local session tails. |
 | **Vendor login / plan UI** | Sign-in or upgrade banners inside a TUI | Not automated. |
 | **Headless `-p` hooks (`agy` / `grok`)** | One-shot `-p` runs may wait on a `Stop` follow-up | Interactive PTY sessions and mid-turn `PostToolUse` checkpoints complete normally. |
 
-Verified against Antigravity CLI, Cursor Agent, Grok Build, and Claude Code as of 2026-11. Open an issue if a vendor moves its store.
+Verified against Antigravity CLI, Cursor Agent, Grok Build, Claude Code, OpenAI Codex, and Pi as of 2026-12. Open an issue if a vendor moves its store.
 
 ## Configuration
 
@@ -233,7 +253,7 @@ npm run test:e2e:auto # S/R + F-15 — CI-safe, no agent TTY
 npm run test:e2e      # full real-agent E2E (PTY; needs installed CLIs)
 ```
 
-GitHub Actions (`.github/workflows/test.yml`) runs `npm test`, `npm run test:e2e:auto`, and a packaged install smoke on Node 22, 24, and 26 for pushes and pull requests to `main`. Full real-agent proof: [qa-e2e-regression.md](docs/guides/qa-e2e-regression.md).
+GitHub Actions (`.github/workflows/test.yml`) runs `npm test`, `npm run test:e2e:auto`, and a packaged install smoke on Node 22, 24, and 26 for pushes to `main` and `release/**` and for pull requests to `main`. Full real-agent proof: [qa-e2e-regression.md](docs/guides/qa-e2e-regression.md).
 
 ## Documentation
 
