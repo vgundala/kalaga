@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { agentFor, isInstalled, loadHookConfig, resolveExecutable } from './config.ts';
+import { agentFor, isInstalled, loadHookConfig, resolveExecutable, resolveSpawnTarget } from './config.ts';
 import type { HookConfig } from './config.ts';
 import { loadHookState } from './hook.ts';
 import { ensureGitignored } from './state/git.ts';
@@ -1002,7 +1002,8 @@ function probeGrokInspectHooks(repoDir: string): { projectTrusted: boolean | nul
   const grokBin = resolveExecutable(agentFor('grok').interactive[0]);
   if (!grokBin) return { projectTrusted: null, loadedKalaga: null };
   try {
-    const res = spawnSync(grokBin, ['inspect', '--json'], {
+    const target = resolveSpawnTarget(grokBin, ['inspect', '--json']);
+    const res = spawnSync(target.file, target.args, {
       cwd: repoDir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],

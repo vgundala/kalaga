@@ -266,7 +266,7 @@ function writeStubCmd(basePath: string, jsBody: string): string {
     return cmdPath;
   }
   const shPath = basePath;
-  fs.writeFileSync(shPath, `#!/usr/bin/env node\n${jsBody}`, { mode: 0o755 });
+  fs.writeFileSync(shPath, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(jsPath)} "$@"\n`, { mode: 0o755 });
   return shPath;
 }
 
