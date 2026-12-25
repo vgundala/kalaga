@@ -2038,7 +2038,9 @@ await test('trap/inject: prior limit notes excluded from Avoid and echoed Kalaga
   assert.ok(parsed!.line.includes('Usage limit reached'));
 });
 await test('sqlitewarn suppresses only ExperimentalWarning mentioning SQLite', async () => {
-  const { ignoreSqliteExperimentalWarning } = await import(srcUrl('util/sqlitewarn.ts'));
+  // Fresh module instance: earlier tests (e.g. grok/codex sqlite) already called
+  // ignoreSqliteExperimentalWarning() on the real process.emitWarning.
+  const { ignoreSqliteExperimentalWarning } = await import(`${srcUrl('util/sqlitewarn.ts')}?t=sqlitewarn`);
   const seen: string[] = [];
   const origEmit = process.emitWarning;
   process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
@@ -3328,6 +3330,309 @@ await test('pty_drive pattern regression (trust / grok / pi / codex)', () => {
   const py = path.join(HERE, 'e2e', 'test_pty_drive_patterns.py');
   const out = spawnSync('python3', [py], { encoding: 'utf8' });
   assert.strictEqual(out.status ?? 1, 0, out.stderr || out.stdout);
+});
+
+section('Grok 2.x agent-host adapter + legacy fallback');
+
+await test('grok: agent-host session discovery, usage.json fresh tokens, sessionFresh, and cursorDiskKV assistant extraction', async () => {
+  const repo = path.join(ROOT, 'grok2-repo');
+  const otherRepo = path.join(ROOT, 'grok2-other');
+  const ahRoot = path.join(HOME, '.grok', 'agent-host', 'sessions');
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(otherRepo, { recursive: true });
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const olderMs = nowMs - 60_000;
+  const olderIso = new Date(olderMs).toISOString();
+  const oldIso = new Date(nowMs - 8 * 24 * 60 * 60 * 1000).toISOString();
+
+  const newestSid = '11111111-1111-4111-8111-111111111111';
+  const olderSid = '22222222-2222-4222-8222-222222222222';
+  const archivedSid = '33333333-3333-4333-8333-333333333333';
+  const otherSid = '44444444-4444-4444-8444-444444444444';
+
+  const { ignoreSqliteExperimentalWarning } = await import(srcUrl('util/sqlitewarn.ts'));
+  ignoreSqliteExperimentalWarning();
+  const { DatabaseSync } = await import('node:sqlite');
+
+  // Newest active session for repo
+  const newestDir = path.join(ahRoot, newestSid);
+  fs.mkdirSync(newestDir, { recursive: true });
+  fs.writeFileSync(path.join(newestDir, 'meta.json'), JSON.stringify({
+    schemaVersion: 1,
+    sessionId: newestSid,
+    createdAtMs: nowMs - 120_000,
+    updatedAtMs: nowMs,
+    isArchived: false,
+    workspacePaths: [repo],
+  }));
+  // Fresh tokens = totalTokens (100_000) - cachedReadTokens (80_000) = 20_000
+  fs.writeFileSync(path.join(newestDir, 'usage.json'), JSON.stringify({
+    sessionId: newestSid,
+    updatedAt: nowIso,
+    session: { inputTokens: 95_000, outputTokens: 5_000, cachedReadTokens: 80_000, totalTokens: 100_000 },
+  }));
+  const db = new DatabaseSync(path.join(newestDir, 'session.sqlite'));
+  db.exec('CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
+  const ins = db.prepare('INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)');
+  ins.run('agentKv:blob:1', Buffer.from([0x0a, 0x02, 0xff, 0x00])); // binary protobuf-like blob
+  ins.run('agentKv:blob:2', Buffer.from(JSON.stringify({ role: 'user', content: 'rate limit exceeded in user prompt' })));
+  ins.run('agentKv:blob:3', Buffer.from(JSON.stringify({ role: 'tool', content: 'too many requests in tool output' })));
+  ins.run('agentKv:blob:4', Buffer.from(JSON.stringify({
+    role: 'assistant',
+    content: [
+      { type: 'reasoning', text: 'quota exhausted in reasoning' },
+      { type: 'tool-call', toolName: 'Shell', args: { command: 'echo rate limit reached' } },
+    ],
+  })));
+  ins.run('agentKv:blob:5', Buffer.from(JSON.stringify({
+    role: 'assistant',
+    content: [{ type: 'text', text: 'Usage limit reached for your plan.' }],
+  })));
+  ins.run('agentKv:blob:6', Buffer.from(JSON.stringify({
+    error: { message: 'Explicit error detail' },
+  })));
+  db.close();
+
+  // Second active session for repo without updatedAtMs (falls back to grok-last-active-at)
+  const olderDir = path.join(ahRoot, olderSid);
+  fs.mkdirSync(olderDir, { recursive: true });
+  fs.writeFileSync(path.join(olderDir, 'meta.json'), JSON.stringify({
+    schemaVersion: 1,
+    sessionId: olderSid,
+    createdAtMs: olderMs - 60_000,
+    isArchived: false,
+    workspacePaths: [`${repo}/`],
+  }));
+  fs.writeFileSync(path.join(olderDir, 'grok-last-active-at'), `${olderIso}\n`);
+  // Fresh tokens = 50_000 - 40_000 = 10_000
+  fs.writeFileSync(path.join(olderDir, 'usage.json'), JSON.stringify({
+    sessionId: olderSid,
+    updatedAt: olderIso,
+    turns: [{ endedAt: olderIso, inputTokens: 48_000, outputTokens: 2_000, cachedReadTokens: 40_000, totalTokens: 50_000 }],
+  }));
+
+  // Archived session (must be ignored)
+  const archivedDir = path.join(ahRoot, archivedSid);
+  fs.mkdirSync(archivedDir, { recursive: true });
+  fs.writeFileSync(path.join(archivedDir, 'meta.json'), JSON.stringify({
+    sessionId: archivedSid,
+    updatedAtMs: nowMs + 10_000,
+    isArchived: true,
+    workspacePaths: [repo],
+  }));
+
+  // Session for a different repo (must be ignored)
+  const otherDir = path.join(ahRoot, otherSid);
+  fs.mkdirSync(otherDir, { recursive: true });
+  fs.writeFileSync(path.join(otherDir, 'meta.json'), JSON.stringify({
+    sessionId: otherSid,
+    updatedAtMs: nowMs + 20_000,
+    isArchived: false,
+    workspacePaths: [otherRepo],
+  }));
+
+  const hint = await ledger.grokSessionHint(repo);
+  assert.strictEqual(hint.sid, newestSid);
+  assert.strictEqual(hint.lastUsed, nowMs);
+
+  const led = await ledger.readLedger(repo);
+  const grokRow = led.find((u) => u.agent === 'grok')!;
+  assert.ok(grokRow, 'grok row must be present');
+  assert.strictEqual(grokRow.exact, true);
+  assert.strictEqual(grokRow.sessions, 2);
+  assert.strictEqual(grokRow.tokens, 30_000);
+  assert.strictEqual(grokRow.sessionHint, newestSid);
+
+  assert.strictEqual(await launch.sessionFresh(cfg.AGENTS.grok, repo, { id: newestSid, at: nowIso }), true);
+  assert.strictEqual(await launch.sessionFresh(cfg.AGENTS.grok, repo, { id: archivedSid, at: nowIso }), false);
+  assert.strictEqual(await launch.sessionFresh(cfg.AGENTS.grok, repo, { id: '99999999-9999-4999-8999-999999999999', at: nowIso }), false);
+  assert.strictEqual(await launch.sessionFresh(cfg.AGENTS.grok, repo, { id: newestSid, at: oldIso }), false);
+
+  const text = await launch.lastSessionText(cfg.AGENTS.grok, repo);
+  assert.ok(text.includes('Usage limit reached for your plan.'), 'assistant text extracted');
+  assert.ok(text.includes('Explicit error detail'), 'error object message extracted');
+  assert.ok(!text.includes('user prompt'), 'user message skipped');
+  assert.ok(!text.includes('tool output'), 'tool message skipped');
+  assert.ok(!text.includes('in reasoning'), 'reasoning block skipped');
+  assert.ok(!text.includes('echo rate limit'), 'tool-call block skipped');
+  assert.ok(scanChunk(text, cfg.AGENTS.grok, 1)?.matched, 'assistant limit text triggers scanChunk');
+});
+
+await test('grok: legacy session_search.sqlite fallback works with fixed sqlitewarn import', async () => {
+  const repo = path.join(ROOT, 'grok1-repo');
+  const legacyDir = path.join(HOME, '.grok', 'sessions');
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(legacyDir, { recursive: true });
+
+  const sid = '55555555-5555-4555-8555-555555555555';
+  const nowSec = Math.floor(Date.now() / 1000);
+  const nowIso = new Date().toISOString();
+
+  const { ignoreSqliteExperimentalWarning } = await import(srcUrl('util/sqlitewarn.ts'));
+  ignoreSqliteExperimentalWarning();
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(path.join(legacyDir, 'session_search.sqlite'));
+  db.exec('CREATE TABLE session_docs (session_id TEXT, cwd TEXT, updated_at INTEGER, content TEXT)');
+  db.prepare('INSERT INTO session_docs (session_id, cwd, updated_at, content) VALUES (?, ?, ?, ?)')
+    .run(sid, repo, nowSec, 'legacy session tail line');
+  db.close();
+
+  const hint = await ledger.grokSessionHint(repo);
+  assert.strictEqual(hint.sid, sid);
+  assert.strictEqual(hint.lastUsed, nowSec * 1000);
+  assert.strictEqual(await launch.sessionFresh(cfg.AGENTS.grok, repo, { id: sid, at: nowIso }), true);
+  assert.strictEqual(await launch.lastSessionText(cfg.AGENTS.grok, repo), 'legacy session tail line');
+});
+
+section('New-repo auto-hooks & hook location / silent-failure warnings');
+
+await test('kala run: auto-installs hooks on a new repo, respects --no-hooks, and leaves opted-out existing repos alone', () => {
+  const stubDir = path.join(ROOT, 'autorun-hook-stubs');
+  fs.mkdirSync(stubDir, { recursive: true });
+  writeStubCmd(path.join(stubDir, 'claude'), 'process.exit(0);\n');
+  const gitBin = cfg.resolveExecutable('git');
+  const gitDir = gitBin ? path.dirname(gitBin) : '';
+  const stubPath = [stubDir, gitDir].filter(Boolean).join(path.delimiter);
+  const env = { ...process.env, HOME, USERPROFILE: HOME, KALA_HOME: KALA, PATH: stubPath };
+
+  // 1) New repo (no .kala/state.yaml): `kala run claude` creates state, .gitignore, and hooks
+  const r1 = path.join(ROOT, 'autorun-new');
+  fs.mkdirSync(r1, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r1 });
+  const res1 = spawnSync(process.execPath, [BIN, 'run', 'claude'], { cwd: r1, encoding: 'utf8', env });
+  assert.strictEqual(res1.status, 0, res1.stderr);
+  assert.ok(fs.existsSync(path.join(r1, '.kala', 'state.yaml')));
+  assert.match(fs.readFileSync(path.join(r1, '.gitignore'), 'utf8'), /\.kala\//);
+  assert.ok(fs.existsSync(path.join(r1, '.claude', 'settings.local.json')));
+  assert.match(res1.stderr, /checkpoint hooks installed for: claude/);
+
+  // 2) New repo with `--no-hooks`: creates state without wiring hooks
+  const r2 = path.join(ROOT, 'autorun-nohooks');
+  fs.mkdirSync(r2, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r2 });
+  const res2 = spawnSync(process.execPath, [BIN, 'run', 'claude', '--no-hooks'], { cwd: r2, encoding: 'utf8', env });
+  assert.strictEqual(res2.status, 0, res2.stderr);
+  assert.ok(fs.existsSync(path.join(r2, '.kala', 'state.yaml')));
+  assert.strictEqual(fs.existsSync(path.join(r2, '.claude', 'settings.local.json')), false);
+  assert.match(res2.stderr, /skipped checkpoint hooks \(--no-hooks\)/);
+
+  // 3) Existing repo with no hooks (user opted out via --no-hooks or uninstall): do NOT reinstall
+  const res3 = spawnSync(process.execPath, [BIN, 'run', 'claude'], { cwd: r2, encoding: 'utf8', env });
+  assert.strictEqual(res3.status, 0, res3.stderr);
+  assert.strictEqual(fs.existsSync(path.join(r2, '.claude', 'settings.local.json')), false);
+});
+
+await test('verifyInstalledHooks: flags missing_bin, legacy_path, untrusted, and cli_not_loaded', () => {
+  const r = path.join(ROOT, 'verify-hooks-repo');
+  fs.mkdirSync(r, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: r });
+
+  // 1) missing_bin when embedded kala path no longer exists
+  const goneBin = path.join(ROOT, 'does-not-exist-kala');
+  hooks.installHooks(r, { agents: ['claude', 'grok'], kalaBin: goneBin });
+  const wMissing = hooks.verifyInstalledHooks(r, hooks.hooksStatus(r), { runCliProbe: false });
+  assert.ok(wMissing.some((w) => w.agent === 'claude' && w.code === 'missing_bin'), `expected claude missing_bin: ${JSON.stringify(wMissing)}`);
+  assert.ok(wMissing.some((w) => w.agent === 'grok' && w.code === 'missing_bin'), `expected grok missing_bin: ${JSON.stringify(wMissing)}`);
+
+  // 2) legacy_path for orphaned Kalaga hooks at old/wrong paths
+  fs.writeFileSync(path.join(r, '.grok', 'hooks.json'), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ command: 'kala _hook --agent grok' }] }] } }));
+  fs.mkdirSync(path.join(r, '.pi', 'extensions', 'kalaga-checkpoint'), { recursive: true });
+  fs.writeFileSync(path.join(r, '.pi', 'extensions', 'kalaga-checkpoint', 'index.js'), '// Managed by kalaga\n');
+  const wLegacy = hooks.verifyInstalledHooks(r, hooks.hooksStatus(r), { runCliProbe: false });
+  assert.ok(wLegacy.some((w) => w.agent === 'grok' && w.code === 'legacy_path'), `expected grok legacy_path: ${JSON.stringify(wLegacy)}`);
+  assert.ok(wLegacy.some((w) => w.agent === 'pi' && w.code === 'legacy_path'), `expected pi legacy_path: ${JSON.stringify(wLegacy)}`);
+
+  // 3) Grok live inspect probe: cli_not_loaded, untrusted, and clean pass
+  const probeDir = path.join(ROOT, 'grok-inspect-stub');
+  fs.mkdirSync(probeDir, { recursive: true });
+  const origPath = process.env.PATH ?? '';
+  const gitBin = cfg.resolveExecutable('git');
+  const gitDir = gitBin ? path.dirname(gitBin) : '';
+  const probePath = [probeDir, gitDir].filter(Boolean).join(path.delimiter);
+  const runProbe = (payload: Record<string, unknown>) => {
+    writeStubCmd(
+      path.join(probeDir, 'grok'),
+      `if (process.argv[2] === 'inspect') { process.stdout.write(${JSON.stringify(JSON.stringify(payload))}); process.exit(0); }\nprocess.exit(0);\n`,
+    );
+    cfg.clearResolvedCache();
+    process.env.PATH = probePath;
+    try {
+      return hooks.verifyInstalledHooks(r, hooks.hooksStatus(r), { runCliProbe: true });
+    } finally {
+      process.env.PATH = origPath;
+      cfg.clearResolvedCache();
+    }
+  };
+
+  const wNotLoaded = runProbe({ projectTrusted: true, hooks: [] });
+  assert.ok(wNotLoaded.some((w) => w.agent === 'grok' && w.code === 'cli_not_loaded'), `expected cli_not_loaded: ${JSON.stringify(wNotLoaded)}`);
+
+  const cliSt = spawnSync(process.execPath, [BIN, 'hooks', 'status'], {
+    cwd: r, encoding: 'utf8', env: { ...process.env, HOME, USERPROFILE: HOME, KALA_HOME: KALA, PATH: probePath },
+  });
+  assert.strictEqual(cliSt.status, 0, cliSt.stderr);
+  assert.match(cliSt.stdout, /warning \[grok\]:.*did not load/);
+
+  const wUntrusted = runProbe({ projectTrusted: false, hooks: [] });
+  assert.ok(wUntrusted.some((w) => w.agent === 'grok' && w.code === 'untrusted'), `expected untrusted: ${JSON.stringify(wUntrusted)}`);
+
+  const wLoaded = runProbe({
+    projectTrusted: true,
+    hooks: [{ event: 'post_tool_use', target: BIN, source: { type: 'project', path: path.join(r, '.grok', 'hooks') } }],
+  });
+  assert.ok(!wLoaded.some((w) => w.agent === 'grok' && (w.code === 'cli_not_loaded' || w.code === 'untrusted')), `unexpected grok CLI warning: ${JSON.stringify(wLoaded)}`);
+});
+
+await test('hook lastFiredBy (incl. pi) and post-session silent-hook warning', () => {
+  // 1) pi is accepted by parseHookArgs and records lastFiredBy + handles PreCompact
+  assert.deepStrictEqual(hook.parseHookArgs(['--agent', 'pi', '--event', 'PostToolUse']), { agent: 'pi', event: 'PostToolUse' });
+  const rPi = path.join(ROOT, 'hook-fired-pi');
+  fs.mkdirSync(rPi, { recursive: true });
+  state.saveState(rPi, state.blankState(rPi, 'main'));
+  const t0 = Date.now();
+  hook.evaluateHook({ agent: 'pi', event: 'PostToolUse', repoDir: rPi, payload: { toolName: 'edit' }, nowMs: t0 });
+  const loaded = hook.loadHookState(rPi);
+  assert.strictEqual(loaded?.editsSinceCheckpoint, 1);
+  assert.ok(loaded?.lastFiredBy?.pi, 'lastFiredBy.pi must be recorded');
+  const pc = hook.evaluateHook({ agent: 'pi', event: 'PreCompact', repoDir: rPi, payload: {}, nowMs: t0 + 1000 });
+  assert.strictEqual(pc.shouldNudge, true, 'PreCompact must nudge when edits are pending');
+
+  // 2) Post-session warning when hook is installed, repo changed, and hook never fired
+  const stubDir = path.join(ROOT, 'silent-hook-stubs');
+  fs.mkdirSync(stubDir, { recursive: true });
+  const gitBin = cfg.resolveExecutable('git');
+  const gitDir = gitBin ? path.dirname(gitBin) : '';
+  const stubPath = [stubDir, gitDir].filter(Boolean).join(path.delimiter);
+  const env = { ...process.env, HOME, USERPROFILE: HOME, KALA_HOME: KALA, PATH: stubPath };
+
+  const rSilent = path.join(ROOT, 'silent-hook-repo');
+  fs.mkdirSync(rSilent, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: rSilent });
+  state.saveState(rSilent, state.blankState(rSilent, 'main'));
+  hooks.installHooks(rSilent, { agents: ['claude'], kalaBin: BIN });
+  writeStubCmd(
+    path.join(stubDir, 'claude'),
+    `import('node:fs').then((fs) => { fs.writeFileSync('edited.txt', 'hello\\n'); process.exit(0); });\n`,
+  );
+  const resSilent = spawnSync(process.execPath, [BIN, 'run', 'claude'], { cwd: rSilent, encoding: 'utf8', env });
+  assert.strictEqual(resSilent.status, 0, resSilent.stderr);
+  assert.match(resSilent.stderr, /claude hook \(\.claude\/settings\.local\.json\) is installed but did not fire during this session/);
+
+  // 3) No warning when the session fires _hook before exiting
+  const rFired = path.join(ROOT, 'fired-hook-repo');
+  fs.mkdirSync(rFired, { recursive: true });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: rFired });
+  state.saveState(rFired, state.blankState(rFired, 'main'));
+  hooks.installHooks(rFired, { agents: ['claude'], kalaBin: BIN });
+  writeStubCmd(
+    path.join(stubDir, 'claude'),
+    `Promise.all([import('node:fs'), import('node:child_process')]).then(([fs, cp]) => { fs.writeFileSync('edited.txt', 'hello\\n'); cp.execFileSync(${JSON.stringify(process.execPath)}, [${JSON.stringify(BIN)}, '_hook', '--agent', 'claude', '--event', 'PostToolUse'], { input: JSON.stringify({ cwd: process.cwd(), tool_input: { file_path: 'edited.txt' } }), stdio: ['pipe', 'ignore', 'ignore'] }); process.exit(0); });\n`,
+  );
+  const resFired = spawnSync(process.execPath, [BIN, 'run', 'claude'], { cwd: rFired, encoding: 'utf8', env });
+  assert.strictEqual(resFired.status, 0, resFired.stderr);
+  assert.ok(!/did not fire during this session/.test(resFired.stderr), `unexpected silent-hook warning: ${resFired.stderr}`);
 });
 
 console.log(`\n${fail ? `\x1b[31m${fail} failed\x1b[0m, ` : ''}${pass} passed`);

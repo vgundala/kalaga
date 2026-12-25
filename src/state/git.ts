@@ -48,6 +48,11 @@ function git(repoDir: string, args: string[]): string | null {
   }
 }
 
+/** Current HEAD commit SHA, or null on an unborn/non-git repo. */
+export function headRev(repoDir: string): string | null {
+  return git(repoDir, ['rev-parse', 'HEAD']);
+}
+
 /** Branch name. 0-commit repos still have a symbolic HEAD. Detached HEAD
  *  is `detached@<short-sha>`. */
 export function currentBranch(repoDir: string): string | null {

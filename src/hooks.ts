@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { agentFor, isInstalled, loadHookConfig } from './config.ts';
+import { agentFor, isInstalled, loadHookConfig, resolveExecutable } from './config.ts';
 import type { HookConfig } from './config.ts';
 import { loadHookState } from './hook.ts';
 import { ensureGitignored } from './state/git.ts';
@@ -854,7 +854,243 @@ export interface HooksStatusReport {
   stateAgeMs: number | null;
   editsSinceCheckpoint: number;
   lastNudgeAt: string | null;
+  lastFiredBy: Record<string, string>;
   config: HookConfig;
+}
+
+export type HookWarningCode = 'missing_bin' | 'cli_not_loaded' | 'untrusted' | 'legacy_path';
+
+export interface HookWarning {
+  agent: HookAgentKey;
+  code: HookWarningCode;
+  message: string;
+}
+
+export function isAgentHookInstalled(st: HooksStatusReport, agent: HookAgentKey): boolean {
+  switch (agent) {
+    case 'claude': return st.claudeInstalled;
+    case 'agy': return st.agyInstalled;
+    case 'cursor': return st.cursorInstalled;
+    case 'grok': return st.grokInstalled;
+    case 'codex': return st.codexInstalled;
+    case 'pi': return st.piInstalled;
+  }
+}
+
+export function anyHooksInstalled(st: HooksStatusReport): boolean {
+  return SUPPORTED_HOOK_AGENTS.some((k) => isAgentHookInstalled(st, k));
+}
+
+export function hookRelPathFor(agent: HookAgentKey): string {
+  switch (agent) {
+    case 'claude': return '.claude/settings.local.json';
+    case 'agy': return '.agents/hooks.json';
+    case 'cursor': return '.cursor/hooks.json';
+    case 'grok': return GROK_HOOK_REL;
+    case 'codex': return CODEX_HOOK_REL;
+    case 'pi': return PI_EXTENSION_REL;
+  }
+}
+
+function extractBinFromCommand(cmd: string): string | null {
+  const idx = cmd.indexOf('_hook --agent');
+  if (idx <= 0) return null;
+  const prefix = cmd.slice(0, idx).trimEnd();
+  if (!prefix) return null;
+  // POSIX single-quoted token: '/path/with '\''quote'\'''
+  if (prefix.endsWith("'")) {
+    let i = prefix.length - 2;
+    while (i >= 0) {
+      if (prefix[i] === "'") {
+        // Check escaped '\'' sequence going backward
+        if (i >= 2 && prefix[i - 1] === '\\' && prefix[i - 2] === "'") {
+          i -= 3;
+          continue;
+        }
+        return prefix.slice(i + 1, -1).replace(/'\\''/g, "'");
+      }
+      i -= 1;
+    }
+  }
+  // Windows double-quoted token: "C:\...\bin\kala"
+  if (prefix.endsWith('"')) {
+    const start = prefix.lastIndexOf('"', prefix.length - 2);
+    if (start >= 0) return prefix.slice(start + 1, -1);
+  }
+  // Unquoted fallback: last whitespace-delimited token
+  const parts = prefix.split(/\s+/);
+  return parts[parts.length - 1] || null;
+}
+
+function findKalagaCommandInGrouped(obj: Record<string, unknown>, agent: HookAgentKey): Record<string, unknown> | null {
+  if (!isPlainObject(obj.hooks)) return null;
+  for (const list of Object.values(obj.hooks)) {
+    if (!Array.isArray(list)) continue;
+    for (const group of list) {
+      if (!isPlainObject(group) || !Array.isArray(group.hooks)) continue;
+      for (const h of group.hooks) {
+        if (isKalagaHookEntry(h, agent) && isPlainObject(h)) return h;
+      }
+    }
+  }
+  return null;
+}
+
+function extractInstalledHookBin(repoDir: string, agent: HookAgentKey): string | null {
+  const rel = hookRelPathFor(agent);
+  const file = path.join(repoDir, rel);
+  try {
+    if (agent === 'pi') {
+      const st = lstatOrNull(file);
+      if (!st || st.isSymbolicLink() || !st.isFile() || st.size > 64 * 1024) return null;
+      const raw = fs.readFileSync(file, 'utf8');
+      const m = raw.match(/const BIN = ("(?:\\.|[^"\\])*");/);
+      if (!m) return null;
+      const parsed = JSON.parse(m[1]) as unknown;
+      return typeof parsed === 'string' && parsed ? parsed : null;
+    }
+    const { obj, exists } = readJsonObjectSafe(repoDir, file, rel);
+    if (!exists) return null;
+    if (agent === 'grok') {
+      const h = findKalagaCommandInGrouped(obj, 'grok');
+      if (!h) return null;
+      if (Array.isArray(h.args)) {
+        const hookIdx = h.args.indexOf('_hook');
+        if (hookIdx === 1 && typeof h.args[0] === 'string' && h.args[0]) return h.args[0];
+      }
+      return typeof h.command === 'string' && h.command ? h.command : null;
+    }
+    if (agent === 'claude' || agent === 'codex') {
+      const h = findKalagaCommandInGrouped(obj, agent);
+      return h && typeof h.command === 'string' ? extractBinFromCommand(h.command) : null;
+    }
+    if (agent === 'cursor') {
+      if (!isPlainObject(obj.hooks)) return null;
+      for (const list of Object.values(obj.hooks)) {
+        if (!Array.isArray(list)) continue;
+        for (const entry of list) {
+          if (isKalagaHookEntry(entry, 'cursor') && isPlainObject(entry) && typeof entry.command === 'string') {
+            return extractBinFromCommand(entry.command);
+          }
+        }
+      }
+      return null;
+    }
+    if (agent === 'agy') {
+      const kc = obj['kalaga-checkpoint'];
+      if (!isPlainObject(kc)) return null;
+      for (const list of Object.values(kc)) {
+        if (!Array.isArray(list)) continue;
+        for (const group of list) {
+          if (!isPlainObject(group) || !Array.isArray(group.hooks)) continue;
+          for (const h of group.hooks) {
+            if (isKalagaHookEntry(h, 'agy') && isPlainObject(h) && typeof h.command === 'string') {
+              return extractBinFromCommand(h.command);
+            }
+          }
+        }
+      }
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function probeGrokInspectHooks(repoDir: string): { projectTrusted: boolean | null; loadedKalaga: boolean | null } {
+  const grokBin = resolveExecutable(agentFor('grok').interactive[0]);
+  if (!grokBin) return { projectTrusted: null, loadedKalaga: null };
+  try {
+    const res = spawnSync(grokBin, ['inspect', '--json'], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+    });
+    if (res.status !== 0 || !res.stdout) return { projectTrusted: null, loadedKalaga: null };
+    const parsed = JSON.parse(res.stdout) as unknown;
+    if (!isPlainObject(parsed)) return { projectTrusted: null, loadedKalaga: null };
+    const projectTrusted = typeof parsed.projectTrusted === 'boolean' ? parsed.projectTrusted : null;
+    let loadedKalaga: boolean | null = null;
+    if (Array.isArray(parsed.hooks)) {
+      loadedKalaga = parsed.hooks.some((h) => {
+        if (!isPlainObject(h)) return false;
+        const src = isPlainObject(h.source) ? h.source : null;
+        if (src?.type !== 'project') return false;
+        const srcPath = typeof src.path === 'string' ? src.path.replace(/\\/g, '/') : '';
+        const target = typeof h.target === 'string' ? h.target : '';
+        return srcPath.includes('.grok/hooks') || /kala/i.test(target);
+      });
+    }
+    return { projectTrusted, loadedKalaga };
+  } catch {
+    return { projectTrusted: null, loadedKalaga: null };
+  }
+}
+
+const LEGACY_HOOK_CANDIDATES: ReadonlyArray<{ agent: HookAgentKey; rel: string }> = [
+  { agent: 'grok', rel: '.grok/hooks.json' },
+  { agent: 'pi', rel: '.pi/extensions/kalaga-checkpoint/index.js' },
+  { agent: 'pi', rel: '.pi/extensions/kalaga-hooks-extension/index.js' },
+  { agent: 'claude', rel: '.claude/hooks.json' },
+];
+
+/** Verify installed hooks aren't broken, orphaned at legacy paths, or silently
+ *  ignored by the vendor CLI. Fail-soft: never throws. */
+export function verifyInstalledHooks(
+  repoDir: string,
+  st: HooksStatusReport = hooksStatus(repoDir),
+  opts: { runCliProbe?: boolean } = {},
+): HookWarning[] {
+  const warnings: HookWarning[] = [];
+
+  for (const agent of SUPPORTED_HOOK_AGENTS) {
+    if (!isAgentHookInstalled(st, agent)) continue;
+    const binPath = extractInstalledHookBin(repoDir, agent);
+    if (binPath && !fs.existsSync(binPath)) {
+      warnings.push({
+        agent,
+        code: 'missing_bin',
+        message: `${agent} hook (${hookRelPathFor(agent)}) points to missing kala binary (${binPath}) — run: kala hooks install --agents ${agent}`,
+      });
+    }
+  }
+
+  for (const cand of LEGACY_HOOK_CANDIDATES) {
+    try {
+      const full = path.join(repoDir, cand.rel);
+      const fst = lstatOrNull(full);
+      if (!fst || fst.isSymbolicLink() || !fst.isFile() || fst.size > 64 * 1024) continue;
+      const raw = fs.readFileSync(full, 'utf8');
+      if (raw.includes('_hook --agent') || raw.includes('Managed by kalaga')) {
+        warnings.push({
+          agent: cand.agent,
+          code: 'legacy_path',
+          message: `found Kalaga hook at legacy/wrong path (${cand.rel}) instead of ${hookRelPathFor(cand.agent)} — run: kala hooks install --agents ${cand.agent}`,
+        });
+      }
+    } catch { /* ignore */ }
+  }
+
+  if (opts.runCliProbe !== false && st.grokInstalled && !st.grokError) {
+    const probe = probeGrokInspectHooks(repoDir);
+    if (probe.projectTrusted === false) {
+      warnings.push({
+        agent: 'grok',
+        code: 'untrusted',
+        message: 'Grok has not trusted this folder yet — project hooks are skipped until you run /hooks-trust in Grok',
+      });
+    } else if (probe.projectTrusted === true && probe.loadedKalaga === false) {
+      warnings.push({
+        agent: 'grok',
+        code: 'cli_not_loaded',
+        message: `Grok did not load ${GROK_HOOK_REL} — Grok CLI may have changed its hook path or schema`,
+      });
+    }
+  }
+
+  return warnings;
 }
 
 function shortStatusError(err: unknown, label: string): string {
@@ -994,6 +1230,7 @@ export function hooksStatus(repoDir: string, nowMs = Date.now()): HooksStatusRep
     stateAgeMs: stateSt ? Math.max(0, nowMs - stateSt.mtimeMs) : null,
     editsSinceCheckpoint: hookState?.editsSinceCheckpoint ?? 0,
     lastNudgeAt: hookState?.lastNudgeAt ?? null,
+    lastFiredBy: hookState?.lastFiredBy ?? {},
     config: loadHookConfig(),
   };
 }
@@ -1015,6 +1252,9 @@ export function runHooksCli(sub: string | undefined, repoDir: string, flags: { a
     const res = installHooks(repoDir, { agents });
     console.error(`kalaga: installed hooks for ${res.agents.join(', ')} (bin: ${res.kalaBin})`);
     if (res.agents.includes('pi')) console.error(`kalaga: note — ${PI_TRUST_HINT}`);
+    const warnings = verifyInstalledHooks(repoDir, hooksStatus(repoDir), { runCliProbe: true })
+      .filter((w) => res.agents.includes(w.agent) && w.code !== 'untrusted');
+    for (const w of warnings) console.error(`kalaga: warning — ${w.message}`);
     return;
   }
   if (mode === 'uninstall') {
@@ -1029,21 +1269,27 @@ export function runHooksCli(sub: string | undefined, repoDir: string, flags: { a
   }
   if (mode === 'status') {
     const st = hooksStatus(repoDir);
+    const firedSuffix = (agent: HookAgentKey): string => {
+      const raw = st.lastFiredBy[agent];
+      if (!raw) return '';
+      const ms = Date.parse(raw);
+      return Number.isNaN(ms) ? '' : ` · last fired ${formatAge(Math.max(0, Date.now() - ms))}`;
+    };
     const claudeDetail = st.claudeError
       ? `error (${st.claudeError})`
-      : (st.claudeInstalled ? `installed (.claude/settings.local.json: ${st.claudeEvents.join(', ')})` : 'not installed');
+      : (st.claudeInstalled ? `installed (.claude/settings.local.json: ${st.claudeEvents.join(', ')})${firedSuffix('claude')}` : 'not installed');
     const agyDetail = st.agyError
       ? `error (${st.agyError})`
-      : (st.agyInstalled ? 'installed (.agents/hooks.json: kalaga-checkpoint)' : 'not installed');
+      : (st.agyInstalled ? `installed (.agents/hooks.json: kalaga-checkpoint)${firedSuffix('agy')}` : 'not installed');
     const cursorDetail = st.cursorError
       ? `error (${st.cursorError})`
-      : (st.cursorInstalled ? `installed (.cursor/hooks.json: ${st.cursorEvents.join(', ')})` : 'not installed');
+      : (st.cursorInstalled ? `installed (.cursor/hooks.json: ${st.cursorEvents.join(', ')})${firedSuffix('cursor')}` : 'not installed');
     const grokDetail = st.grokError
       ? `error (${st.grokError})`
-      : (st.grokInstalled ? `installed (${GROK_HOOK_REL}: ${st.grokEvents.join(', ')})` : 'not installed');
+      : (st.grokInstalled ? `installed (${GROK_HOOK_REL}: ${st.grokEvents.join(', ')})${firedSuffix('grok')}` : 'not installed');
     const codexDetail = st.codexError
       ? `error (${st.codexError})`
-      : (st.codexInstalled ? `installed (${CODEX_HOOK_REL}: ${st.codexEvents.join(', ')})` : 'not installed');
+      : (st.codexInstalled ? `installed (${CODEX_HOOK_REL}: ${st.codexEvents.join(', ')})${firedSuffix('codex')}` : 'not installed');
     console.log(`kalaga hooks · ${path.basename(repoDir)}`);
     console.log(`  claude: ${claudeDetail}`);
     console.log(`  agy:    ${agyDetail}`);
@@ -1052,13 +1298,17 @@ export function runHooksCli(sub: string | undefined, repoDir: string, flags: { a
     console.log(`  codex:  ${codexDetail}`);
     const piDetail = st.piError
       ? `error (${st.piError})`
-      : (st.piInstalled ? `installed (${PI_EXTENSION_REL}: ${st.piEvents.join(', ')})` : 'not installed');
+      : (st.piInstalled ? `installed (${PI_EXTENSION_REL}: ${st.piEvents.join(', ')})${firedSuffix('pi')}` : 'not installed');
     console.log(`  pi:     ${piDetail}`);
     if (st.piInstalled) console.log(`  pi trust: ${PI_TRUST_HINT}`);
     if (st.stateExists && st.stateAgeMs !== null) {
       console.log(`  checkpoint: ${formatAge(st.stateAgeMs)} · edits since checkpoint: ${st.editsSinceCheckpoint}${st.lastNudgeAt ? ` · last nudge: ${st.lastNudgeAt}` : ''}`);
     } else {
       console.log('  checkpoint: no .kala/state.yaml (run: kala init)');
+    }
+    const warnings = verifyInstalledHooks(repoDir, st, { runCliProbe: true });
+    for (const w of warnings) {
+      console.log(`  warning [${w.agent}]: ${w.message}`);
     }
     console.log(
       `  config: enabled=${st.config.enabled} · threshold=${st.config.edit_threshold} · max_age=${st.config.max_age_minutes}m · cooldown=${st.config.cooldown_minutes}m · timeout=${st.config.timeout_seconds}s`,

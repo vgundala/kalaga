@@ -29,9 +29,11 @@ export interface HookState {
   /** Stop already asked for a checkpoint at this edit count. A second Stop
    *  with the same count must be allowed to finish (a read-only /btw cannot write). */
   stopNudgedEdits?: number | null;
+  /** Last ISO timestamp each vendor agent fired a Kalaga hook in this repo. */
+  lastFiredBy?: Record<string, string>;
 }
 
-const VALID_HOOK_AGENTS = new Set(['claude', 'agy', 'cursor', 'grok', 'codex']);
+const VALID_HOOK_AGENTS = new Set(['claude', 'agy', 'cursor', 'grok', 'codex', 'pi']);
 
 export interface HookEvalResult {
   shouldNudge: boolean;
@@ -292,6 +294,14 @@ export function loadHookState(repoDir: string): HookState | null {
     const stopNudgedEdits = typeof parsed.stopNudgedEdits === 'number' && Number.isFinite(parsed.stopNudgedEdits) && parsed.stopNudgedEdits >= 0
       ? Math.floor(parsed.stopNudgedEdits)
       : null;
+    let lastFiredBy: Record<string, string> | undefined;
+    if (isPlainObject(parsed.lastFiredBy)) {
+      const cleaned: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed.lastFiredBy)) {
+        if (k && typeof v === 'string' && v.trim()) cleaned[k] = v.trim();
+      }
+      if (Object.keys(cleaned).length > 0) lastFiredBy = cleaned;
+    }
     return {
       editsSinceCheckpoint: edits,
       lastNudgeAt,
@@ -299,6 +309,7 @@ export function loadHookState(repoDir: string): HookState | null {
       lastStateSize,
       lastToolUseId,
       stopNudgedEdits,
+      ...(lastFiredBy ? { lastFiredBy } : {}),
     };
   } catch {
     return null;
@@ -390,7 +401,13 @@ export function evaluateHook(opts: {
   }
 
   const loaded = loadHookState(opts.repoDir);
+  const firedIso = new Date(nowMs).toISOString();
+  const nextLastFiredBy: Record<string, string> = {
+    ...(loaded?.lastFiredBy ?? {}),
+    [opts.agent]: firedIso,
+  };
   let state: HookState;
+  let dirty = false;
   if (loaded === null) {
     state = {
       editsSinceCheckpoint: 0,
@@ -398,7 +415,9 @@ export function evaluateHook(opts: {
       lastStateMtimeMs: st.mtimeMs,
       lastStateSize: st.size,
       lastToolUseId: null,
+      lastFiredBy: nextLastFiredBy,
     };
+    dirty = true;
   } else if (st.mtimeMs > loaded.lastStateMtimeMs || st.size !== loaded.lastStateSize) {
     // FEAT-004 K10-v2: state.yaml changed -> reset counter + clear cooldown.
     // Only early-return {} for non-PostToolUse or self-edits; non-self PostToolUse
@@ -409,13 +428,16 @@ export function evaluateHook(opts: {
       lastStateMtimeMs: st.mtimeMs,
       lastStateSize: st.size,
       lastToolUseId: null,
+      lastFiredBy: nextLastFiredBy,
     };
     if (opts.event !== 'PostToolUse' || isSelfEdit(opts.agent, opts.event, opts.payload)) {
       saveHookState(opts.repoDir, state);
       return { shouldNudge: false, editsSinceCheckpoint: 0, state };
     }
+    dirty = true;
   } else {
-    state = { ...loaded };
+    state = { ...loaded, lastFiredBy: nextLastFiredBy };
+    dirty = true;
   }
 
   if (opts.event === 'PostToolUse') {
@@ -425,11 +447,14 @@ export function evaluateHook(opts: {
       state.editsSinceCheckpoint += 1;
       if (toolUseId !== null) state.lastToolUseId = toolUseId;
       saveHookState(opts.repoDir, state);
-    } else if (loaded === null) {
+      dirty = false;
+    } else if (dirty) {
       saveHookState(opts.repoDir, state);
+      dirty = false;
     }
-  } else if (loaded === null) {
+  } else if (dirty) {
     saveHookState(opts.repoDir, state);
+    dirty = false;
   }
 
   // agy PostToolUse is counter/reset only; always emits {}.
@@ -437,9 +462,19 @@ export function evaluateHook(opts: {
     return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
   }
 
-  // Mid-turn nudges: claude/cursor/grok/codex PostToolUse, agy PreInvocation.
+  // Compaction boundary (pi): nudge whenever edits are pending.
+  if (opts.event === 'PreCompact') {
+    if (state.editsSinceCheckpoint < 1) {
+      return { shouldNudge: false, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
+    }
+    state.lastNudgeAt = new Date(nowMs).toISOString();
+    saveHookState(opts.repoDir, state);
+    return { shouldNudge: true, editsSinceCheckpoint: state.editsSinceCheckpoint, state };
+  }
+
+  // Mid-turn nudges: claude/cursor/grok/codex/pi PostToolUse, agy PreInvocation.
   if (
-    ((opts.agent === 'claude' || opts.agent === 'cursor' || opts.agent === 'grok' || opts.agent === 'codex') && opts.event === 'PostToolUse') ||
+    ((opts.agent === 'claude' || opts.agent === 'cursor' || opts.agent === 'grok' || opts.agent === 'codex' || opts.agent === 'pi') && opts.event === 'PostToolUse') ||
     (opts.agent === 'agy' && opts.event === 'PreInvocation')
   ) {
     if (isReadOnlySideQuestion(opts.payload)) {
