@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.6 — 2026-12-25
+
+- **Grok 2.x `agent-host` session store**: updated `src/adapters/grok.ts` to discover sessions, read fresh measured tokens from `usage.json` (with `grok usage <sid>` fallback and multi-session count), check session freshness, and extract assistant text / error blobs from `~/.grok/agent-host/sessions/<sid>/` (`meta.json`, `grok-last-active-at`, `usage.json`, `session.sqlite`, `grok-last-turn-summary`).
+- **Grok 1.x SQLite fallback**: fixed broken dynamic import (`./util/sqlitewarn.ts` → `../util/sqlitewarn.ts`) in `grokSessionHint()` so `~/.grok/sessions/session_search.sqlite` fallback works instead of silently returning `null`.
+- **New-repo automatic hook setup**: `kala` and `kala run <agent>` now gitignore `.kala/` and install checkpoint hooks automatically on new repos (no `.kala/state.yaml` yet) unless `--no-hooks` is passed or `hooks.enabled: false`; existing opted-out repos are left alone.
+- **Hook path / silent-failure warnings**: added `verifyInstalledHooks()` (checks missing `kala` binaries, legacy/wrong-location hook files, and live `grok inspect --json` trust/load state) plus per-agent `lastFiredBy` tracking in `.kala/.hook-state.json` with a post-session warning when an installed hook fails to fire during an active session.
+- **Pi hook runner**: added `pi` to `VALID_HOOK_AGENTS`, mid-turn `PostToolUse`, and `PreCompact` handling in `src/hook.ts`.
+
 ## 0.9.5 — 2026-12-22
 
 npm publishes **0.9.5** (registry semver is `major.minor.patch` only). Git tag **v0.9.5.1** marks the same release line on GitHub.

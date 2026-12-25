@@ -18,12 +18,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { agentFor, cursorAgentFoldsIntoGrok, isInstalled, resolveExecutable, rosterKey, stateFile } from './config.ts';
+import { agentFor, cursorAgentFoldsIntoGrok, isInstalled, loadHookConfig, resolveExecutable, rosterKey, stateFile } from './config.ts';
 import type { AgentConfig } from './config.ts';
 import { readLedger } from './ledger.ts';
 import { loadState, mergeState, blankState, saveState, captureSession, isThinState, externalStateFiles, externalStateNotice, mergeExternalState } from './state/state.ts';
 import type { HandoffState } from './state/state.ts';
-import { currentBranch, modifiedFiles, gitSummary, resolveRepoDir, ensureGitignored } from './state/git.ts';
+import { currentBranch, headRev, modifiedFiles, gitSummary, resolveRepoDir, ensureGitignored } from './state/git.ts';
 import { rankTakers } from './router.ts';
 import { pick } from './picker.ts';
 import { runAgent, lastSessionText, normalizeSessionId, resumeAgent, sessionFresh } from './launch.ts';
@@ -64,7 +64,95 @@ function shownOwner(key: string | null | undefined): string | null {
   return rosterKey(key);
 }
 
-interface LaunchResult { agent: string; exitCode: number }
+interface LaunchHookSnapshot {
+  startedAtMs: number;
+  beforeFiredAt: string | null;
+  beforeHead: string | null;
+  beforeModifiedKey: string;
+}
+
+interface LaunchResult { agent: string; exitCode: number; hookSnap?: LaunchHookSnapshot }
+
+async function snapshotBeforeLaunch(agentKey: string): Promise<LaunchHookSnapshot> {
+  let beforeFiredAt: string | null = null;
+  try {
+    const { loadHookState } = await import('./hook.ts');
+    beforeFiredAt = loadHookState(repoDir)?.lastFiredBy?.[agentKey] ?? null;
+  } catch { /* fail-soft */ }
+  return {
+    startedAtMs: Date.now(),
+    beforeFiredAt,
+    beforeHead: headRev(repoDir),
+    beforeModifiedKey: modifiedFiles(repoDir).join('\0'),
+  };
+}
+
+async function warnIfHookDidNotFire(agentKey: string, tail: string, snap?: LaunchHookSnapshot): Promise<void> {
+  if (!snap) return;
+  try {
+    if (!loadHookConfig().enabled) return;
+    const { SUPPORTED_HOOK_AGENTS, hooksStatus, isAgentHookInstalled, hookRelPathFor } = await import('./hooks.ts');
+    if (!SUPPORTED_HOOK_AGENTS.includes(agentKey as (typeof SUPPORTED_HOOK_AGENTS)[number])) return;
+    const key = agentKey as (typeof SUPPORTED_HOOK_AGENTS)[number];
+    if (!isAgentHookInstalled(hooksStatus(repoDir), key)) return;
+
+    const headChanged = headRev(repoDir) !== snap.beforeHead;
+    const filesChanged = modifiedFiles(repoDir).join('\0') !== snap.beforeModifiedKey;
+    const sustainedWithTail = (Date.now() - snap.startedAtMs >= 15_000) && tail.length > 0;
+    if (!headChanged && !filesChanged && !sustainedWithTail) return;
+
+    const { loadHookState } = await import('./hook.ts');
+    const afterFiredAt = loadHookState(repoDir)?.lastFiredBy?.[agentKey] ?? null;
+    const firedMs = afterFiredAt ? Date.parse(afterFiredAt) : Number.NaN;
+    const firedThisSession = Boolean(
+      afterFiredAt &&
+      afterFiredAt !== snap.beforeFiredAt &&
+      Number.isFinite(firedMs) &&
+      firedMs >= snap.startedAtMs,
+    );
+    if (!firedThisSession) {
+      console.error(`kalaga: warning — ${agentKey} hook (${hookRelPathFor(key)}) is installed but did not fire during this session.`);
+      console.error('  The CLI may have changed its hook location/format, or project hooks may not be trusted yet. Run: kala hooks status');
+    }
+  } catch { /* fail-soft */ }
+}
+
+async function ensureNewRepoSetup(targetRepoDir: string, installProjectHooks: boolean, isExplicitInit: boolean): Promise<void> {
+  const gi = ensureGitignored(targetRepoDir, ['.kala/']);
+  if (gi === 'created') console.error('kalaga: created .gitignore with .kala/');
+  else if (gi === 'appended') console.error('kalaga: added .kala/ to .gitignore');
+
+  if (!installProjectHooks) {
+    console.error('kalaga: skipped checkpoint hooks (--no-hooks); install anytime with: kala hooks install');
+    return;
+  }
+  if (!isExplicitInit && !loadHookConfig().enabled) return;
+
+  const { SUPPORTED_HOOK_AGENTS, installHooks, hooksStatus, anyHooksInstalled, verifyInstalledHooks } = await import('./hooks.ts');
+  if (!isExplicitInit) {
+    try {
+      if (anyHooksInstalled(hooksStatus(targetRepoDir))) return;
+    } catch { /* fail-soft */ }
+  }
+  const installed = SUPPORTED_HOOK_AGENTS.filter((k) => isInstalled(agentFor(k)));
+  if (installed.length === 0) {
+    if (isExplicitInit) {
+      console.error(`kalaga: no supported agent CLIs on PATH — skipped checkpoint hooks (install later: kala hooks install --agents ${SUPPORTED_HOOK_AGENTS.join(',')})`);
+    }
+    return;
+  }
+  try {
+    const res = installHooks(targetRepoDir, { agents: installed });
+    console.error(`kalaga: checkpoint hooks installed for: ${res.agents.join(', ')}`);
+    console.error('  (keeps .kala/state.yaml updated automatically as agents work)');
+    console.error('  status: kala hooks status  ·  remove anytime: kala hooks uninstall  ·  skip on init: kala init --no-hooks');
+    const warnings = verifyInstalledHooks(targetRepoDir, hooksStatus(targetRepoDir), { runCliProbe: true })
+      .filter((w) => res.agents.includes(w.agent) && w.code !== 'untrusted');
+    for (const w of warnings) console.error(`kalaga: warning — ${w.message}`);
+  } catch (e) {
+    console.error(`kalaga: warning — could not install checkpoint hooks (${(e as Error).message}); run \`kala hooks install\` to retry`);
+  }
+}
 
 async function printStatus(): Promise<void> {
   const ledger = await readLedger(repoDir);
@@ -207,8 +295,9 @@ async function offerHandoff(deadKey: string | null): Promise<LaunchResult | null
   const st = mergeState(repoDir, { owner: next.key, ...activeStatusPatch(state) }, 'tailer');
   const trust = await resolveTrust(next);
   console.error(`kalaga → launching ${next.key} now`);
+  const hookSnap = await snapshotBeforeLaunch(next.key);
   const exitCode = await runAgent(next, repoDir, handoffInject(st, injectRichPrompt(), fromOwner, externalStateFiles(repoDir)), trust);
-  return { agent: next.key, exitCode };
+  return { agent: next.key, exitCode, hookSnap };
 }
 
 /** One-line stderr notice of how the agent exited. */
@@ -240,7 +329,7 @@ async function confirmAssumeLimit(deadKey: string, exitCode: number): Promise<bo
 /** Shared post-exit flow. `hop` counts handoffs already taken so a loop of
  *  limit hits cannot recurse forever. At the cap we still capture the
  *  session and refresh git facts. */
-async function afterExit(agentKey: string, exitCode: number, hop = 0): Promise<void> {
+async function afterExit(agentKey: string, exitCode: number, hop = 0, hookSnap?: LaunchHookSnapshot): Promise<void> {
   await captureFor(agentKey);
   if (hop >= MAX_HANDOFF_HOPS) {
     await refreshState(null);
@@ -249,6 +338,7 @@ async function afterExit(agentKey: string, exitCode: number, hop = 0): Promise<v
   }
   const cfg = agentFor(agentKey);
   const tail = (await lastSessionText(cfg, repoDir)).slice(-4000);
+  await warnIfHookDidNotFire(agentKey, tail, hookSnap);
   const hit = tail ? scanChunk(tail, cfg, exitCode) : null;
   if (exitCode === 127 && !hit) {
     await refreshState(null);
@@ -260,13 +350,13 @@ async function afterExit(agentKey: string, exitCode: number, hop = 0): Promise<v
 
   if (tier === 'limit') {
     const launched = await offerHandoff(agentKey);
-    if (launched) await afterExit(launched.agent, launched.exitCode, hop + 1);
+    if (launched) await afterExit(launched.agent, launched.exitCode, hop + 1, launched.hookSnap);
     return;
   }
   if (tier === 'suspect') {
     if (await confirmAssumeLimit(agentKey, exitCode)) {
       const launched = await offerHandoff(agentKey);
-      if (launched) await afterExit(launched.agent, launched.exitCode, hop + 1);
+      if (launched) await afterExit(launched.agent, launched.exitCode, hop + 1, launched.hookSnap);
     } else await refreshState(null);
     return;
   }
@@ -292,8 +382,9 @@ async function afterExit(agentKey: string, exitCode: number, hop = 0): Promise<v
   console.error(`  ${nextStepHint(st2)}`);
   const trust = await resolveTrust(next);
   console.error(`kalaga → launching ${next.key} now`);
+  const nextSnap = await snapshotBeforeLaunch(next.key);
   const code = await runAgent(next, repoDir, handoffInject(st2, injectRichPrompt(), fromOwner, externalStateFiles(repoDir)), trust);
-  await afterExit(next.key, code, hop + 1);
+  await afterExit(next.key, code, hop + 1, nextSnap);
 }
 
 async function doStart(): Promise<void> {
@@ -323,6 +414,7 @@ async function doStart(): Promise<void> {
     notes: pre.notes || gitSummary(repoDir),
   };
   const st = mergeState(repoDir, { owner: next.key, ...extra });
+  if (!existing) await ensureNewRepoSetup(repoDir, !activeFlags.has('--no-hooks'), false);
   const fresh = st.goal.startsWith('not captured');
   const trust = await resolveTrust(next);
   console.error(`kalaga → launching ${next.key} now`);
@@ -331,8 +423,9 @@ async function doStart(): Promise<void> {
   const prompt = fresh
     ? (existing ? `${STANDING_ORDERS}${external.length ? ` ${externalStateInjectLine(external)}` : ''}` : null)
     : handoffInject(st, injectRichPrompt(), fromOwner, external);
+  const hookSnap = await snapshotBeforeLaunch(next.key);
   const exitCode = await runAgent(next, repoDir, prompt, trust);
-  await afterExit(next.key, exitCode, 0);
+  await afterExit(next.key, exitCode, 0, hookSnap);
 }
 
 async function doRun(agentKey: string): Promise<void> {
@@ -346,6 +439,7 @@ async function doRun(agentKey: string): Promise<void> {
   const pre = await refreshState(null);
   const fromOwner = shownOwner(existed?.owner);
   const owned = mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(pre) });
+  if (!existed) await ensureNewRepoSetup(repoDir, !activeFlags.has('--no-hooks'), false);
   const cold = owned.goal.startsWith('not captured');
   const external = externalStateFiles(repoDir);
   if (cold) console.error(`kalaga: ${STANDING_ORDERS}`);
@@ -353,8 +447,9 @@ async function doRun(agentKey: string): Promise<void> {
     ? (existed ? `${STANDING_ORDERS}${external.length ? ` ${externalStateInjectLine(external)}` : ''}` : null)
     : handoffInject(owned, injectRichPrompt(), fromOwner, external);
   const trust = await resolveTrust(agent);
+  const hookSnap = await snapshotBeforeLaunch(agent.key);
   const exitCode = await runAgent(agent, repoDir, prompt, trust);
-  await afterExit(agent.key, exitCode, 0);
+  await afterExit(agent.key, exitCode, 0, hookSnap);
 }
 
 async function doRecover(): Promise<void> {
@@ -389,7 +484,7 @@ async function doRecover(): Promise<void> {
     return;
   }
   const launched = await offerHandoff(dead);
-  if (launched) await afterExit(launched.agent, launched.exitCode, 1);
+  if (launched) await afterExit(launched.agent, launched.exitCode, 1, launched.hookSnap);
 }
 
 async function doSwitch(agentKey: string): Promise<void> {
@@ -423,8 +518,9 @@ async function doSwitch(agentKey: string): Promise<void> {
   const fromOwner = shownOwner(pre.owner);
   const owned = mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(after) });
   const trust = await resolveTrust(agent);
+  const hookSnap = await snapshotBeforeLaunch(agent.key);
   const exitCode = await runAgent(agent, repoDir, handoffInject(owned, injectRichPrompt(), fromOwner, externalStateFiles(repoDir)), trust);
-  await afterExit(agent.key, exitCode, 1);
+  await afterExit(agent.key, exitCode, 1, hookSnap);
 }
 
 async function doResume(agentKey: string | null): Promise<void> {
@@ -451,8 +547,9 @@ async function doResume(agentKey: string | null): Promise<void> {
   }
   mergeState(repoDir, { owner: agent.key, ...activeStatusPatch(state) });
   const trust = await resolveTrust(agent);
+  const hookSnap = await snapshotBeforeLaunch(agent.key);
   const exitCode = await resumeAgent(agent, repoDir, rec.id, trust);
-  await afterExit(agent.key, exitCode, 0);
+  await afterExit(agent.key, exitCode, 0, hookSnap);
 }
 
 async function doInit(force: boolean, installProjectHooks = true): Promise<void> {
@@ -474,29 +571,7 @@ async function doInit(force: boolean, installProjectHooks = true): Promise<void>
   const external = externalStateFiles(repoDir);
   if (external.length) console.error(externalStateNotice(external));
   absorbExternalState();
-  const gi = ensureGitignored(repoDir, ['.kala/']);
-  if (gi === 'created') console.error('kalaga: created .gitignore with .kala/');
-  else if (gi === 'appended') console.error('kalaga: added .kala/ to .gitignore');
-
-  if (!installProjectHooks) {
-    console.error('kalaga: skipped checkpoint hooks (--no-hooks); install anytime with: kala hooks install');
-    return;
-  }
-
-  const { SUPPORTED_HOOK_AGENTS, installHooks } = await import('./hooks.ts');
-  const installed = SUPPORTED_HOOK_AGENTS.filter((k) => isInstalled(agentFor(k)));
-  if (installed.length === 0) {
-    console.error(`kalaga: no supported agent CLIs on PATH — skipped checkpoint hooks (install later: kala hooks install --agents ${SUPPORTED_HOOK_AGENTS.join(',')})`);
-    return;
-  }
-  try {
-    const res = installHooks(repoDir, { agents: installed });
-    console.error(`kalaga: checkpoint hooks installed for: ${res.agents.join(', ')}`);
-    console.error('  (keeps .kala/state.yaml updated automatically as agents work)');
-    console.error('  status: kala hooks status  ·  remove anytime: kala hooks uninstall  ·  skip on init: kala init --no-hooks');
-  } catch (e) {
-    console.error(`kalaga: warning — could not install checkpoint hooks (${(e as Error).message}); run \`kala hooks install\` to retry`);
-  }
+  await ensureNewRepoSetup(repoDir, installProjectHooks, true);
 }
 
 function doTrust(args: string[]): void {
@@ -540,7 +615,7 @@ function printHelp(): void {
     -v, --version           print version
     --assume-limit          on a TTY, treat a store-less exit as a limit hit
     --force                 kala init replaces an existing state file
-    --no-hooks              skip automatic checkpoint hook setup during kala init
+    --no-hooks              skip automatic checkpoint hook setup on new repos / kala init
     --agents <list>         comma-separated hook agents (claude,agy,cursor,grok,codex,pi)
 
   Usage for Claude, Grok, Codex, and Pi is labeled [logged] (what the local
